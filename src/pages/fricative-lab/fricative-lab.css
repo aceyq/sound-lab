@@ -1,0 +1,49 @@
+/* Fricative Lab: record a fricative, save its measured filter, rebuild it from noise */
+.fl-page { max-width: 1400px; margin: 0 auto; padding: 16px; }
+.fl-page [hidden] { display: none !important; }
+.fl-layout { display: grid; grid-template-columns: minmax(320px, 460px) 1fr; gap: 16px; align-items: start; }
+@media (max-width: 960px) { .fl-layout { grid-template-columns: 1fr; } }
+.fl-col { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.fl-col .card { margin: 0; }
+.fl-rec-row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin: 8px 0; }
+.fl-label { font: inherit; padding: 6px 8px; background: var(--card-2); color: var(--text); border: 1px solid var(--border); border-radius: 6px; }
+.btn.fl-record { background: #a3302a; border-color: #ff7b72; }
+.btn.fl-record:hover:not(:disabled) { background: #bd3a33; }
+.fl-progress { height: 8px; background: var(--card-2); border-radius: 4px; overflow: hidden; margin: 6px 0; }
+.fl-progress span { display: block; height: 100%; width: 0; background: #ff7b72; }
+.fl-result { margin-top: 8px; padding: 0; }
+.fl-result.ok, .fl-result.bad { padding: 10px 12px; border-radius: 8px; border: 1px solid var(--border); }
+.fl-result.ok { border-color: #2e6b3a; background: #0f1f14; }
+.fl-result.bad { border-color: #6e3630; background: #241211; }
+.fl-result.ok .fl-result-title { color: #7ee787; }
+.fl-result.bad .fl-result-title { color: #ff7b72; }
+.fl-tip { color: #ffe7a3; }
+.fl-warn { color: #ffd866; font-size: 0.92em; }
+.fl-list { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; }
+.fl-item { display: grid; grid-template-columns: 1fr auto auto; gap: 10px; align-items: center; text-align: left; font: inherit; color: var(--text); background: var(--card-2); border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; cursor: pointer; }
+.fl-item:hover { border-color: var(--accent); }
+.fl-item.selected { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.fl-kind { font-size: 0.8em; padding: 1px 8px; border-radius: 10px; border: 1px solid #2e6b3a; color: #7ee787; }
+.fl-kind.voiced-noise-only { border-color: #8a6d1a; color: #ffd866; }
+.fl-io { margin-top: 6px; }
+.fl-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
+.btn.fl-orig { border-color: #ffb74d; }
+.btn.fl-synth { border-color: #7ee787; }
+.btn.playing { box-shadow: 0 0 0 2px #7ee787; }
+.fl-filter-choice { border: 1px solid var(--border); border-radius: 8px; margin: 12px 0 4px; padding: 6px 12px 10px; }
+.fl-filter-choice label { display: block; margin: 4px 0; }
+.fl-err-note { font-size: 0.85em; }
+.fl-actions { display: flex; gap: 8px; margin-top: 8px; }
+.fl-learned dl { display: grid; grid-template-columns: max-content 1fr; gap: 4px 14px; margin: 4px 0; }
+.fl-learned dt { color: var(--muted); }
+.fl-learned dd { margin: 0; }
+.fl-chart, .fl-level { width: 100%; height: auto; display: block; border: 1px solid var(--border); border-radius: 8px; }
+.fl-legend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 0.88em; margin: 4px 0 6px; }
+.fl-leg { display: inline-flex; align-items: center; gap: 6px; }
+.fl-sw { display: inline-block; width: 26px; height: 0; border-top: 3px solid; }
+.fl-sw.dash { border-top-style: dashed; }
+.fl-sw.dot { border-top-style: dotted; }
+.fl-chart-opts { display: flex; gap: 18px; flex-wrap: wrap; margin: 6px 0; font-size: 0.92em; }
+.fl-how ol { padding-left: 20px; }
+.fl-how li { margin: 6px 0; }
+.fl-level-note { font-size: 0.88em; }
