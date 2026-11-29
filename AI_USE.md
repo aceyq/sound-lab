@@ -3277,43 +3277,69 @@ What Claude tested, all simulated: 204 unit tests and the build pass, and the br
 
 What I still need to do: listen to whether the middle now sounds like one sound, and compare it with Layer.
 
+### Motion Morph: fricative filters, pa/ka/ta and Face Morph (November 29, 2026)
+
+Prompt (verbatim, sent November 29, 2026 UTC). ChatGPT helped me draft it. It replaces an earlier prompt from the same day that asked for a separate fricative tool; that tool (Fricative Lab) was removed again with a corrective commit, and its entry here was replaced by this one.
+
+```text
+I want to correct my first prompt and put all of this week’s work in one place. Fricative synthesis, vowel-to-fricative interpolation, and “pa,” “ka,” and “ta” all belong inside my existing Motion Morph app. The face controls are the only part that can be either a mode in Motion Morph or a separate interface. Either way, the face controls should use the same sound analysis and synthesis code.
+First, clean up my earlier prompt. Check what was actually changed after I pasted it. Undo any changes from that prompt that added a workflow to Frequency Playground or created a separate fricative tool. Keep my existing Frequency Playground features, saved recordings, maps, and unrelated work. If you wrote reusable audio code, keep it and use it in Motion Morph. In `AI_USE.md`, remove the superseded prompt and its summary if you added them, and replace them with this corrected prompt. Note that ChatGPT helped me draft it. If the earlier changes were already pushed, use a normal corrective commit.
+1. Record and synthesize fricatives inside Motion Morph
+Use Motion Morph’s existing recording flow so I can record a steady “shh,” “sss,” or “fff” and compare Original and Synthesized before putting it on the map.
+The main thing Dr. Minces emphasized was keeping the filter. Measure the recording’s frequency envelope, meaning which frequencies are stronger or weaker. Estimate it from a steady section of the recording by averaging across short windows. Save that frequency shape with the sound, then apply it as a filter to generated noise. I want “shh” and “sss” to sound different because the app learned different filter shapes from my recordings. Reuse the existing fricative analysis and filter code wherever it fits.
+Keep the filter shape separate from the overall noise level and from how the loudness changes over time. A usable unvoiced fricative should work without an estimated pitch. If the take is silent or too weak to analyze, tell me to try again. Show the estimated frequency shape so I can explain what the app learned. Check that different recorded shapes produce different synthesized spectra and that the same saved filter is used when I reopen the sound.
+2. Blend vowels and fricatives on the existing Motion Morph arm map
+Keep the axes labeled with what they actually measure. Right elbow bend moves the dot left and right. Left arm lift moves it up and down. My arm angles choose a location, and the sounds I place around that location determine what I hear.
+I should be able to put a vowel or fricative on the map by clicking a spot, holding a pose, or using Draw + record. Last time I drew a line while saying “shh,” the line appeared, but I couldn’t hear it blend with my vowels. Please trace what happens from the short recorded snippets all the way to the generated audio. Check whether snippets without pitch are being skipped or whether the saved noise filter is lost before synthesis. Show how many snippets were usable. If my old fricative take needs new analysis, use the original audio if it’s still available. Otherwise tell me which take to record again.
+The most important part is that the app interpolates the parameters and generates one changing sound as I move. Keep original clips for the Original preview only.
+
+* Vowel to vowel: Blend the fundamental frequency and corresponding harmonic amplitudes.
+* Fricative to fricative: Blend the saved filter shapes and noise levels, then apply the resulting filter to generated noise.
+* Vowel to fricative: Gradually reduce the harmonic level and increase the filtered noise as I move toward the fricative. Use only the voiced examples to calculate pitch. At a purely unvoiced “shh” anchor, the harmonic part should be silent.
+
+Keep the colored percentages and make them match the weights the synth uses. Show the resulting harmonic and noise levels too, since the percentages describe each example’s influence and the levels describe the resulting sound. Check that a drawn line doesn’t overpower a dot just because it has more samples. Test the actual audio at both ends and in between, first with a fricative dot and then with a fricative line. Compare mouse and arm input at the same map location so we can tell if a problem comes from tracking or synthesis.
+3. Add “pa,” “ka,” and “ta” inside Motion Morph
+Add these to the same Motion Morph recording and preview flow. Let me record and label each one, then compare Original and Synthesized. These are syllables that change over time. Save the short release burst, any breathy interval, and the start of the voiced “ah” separately so their timing is preserved.
+Show the recording waveform and mark the estimated burst and vowel onset. Let me adjust those markers if detection is off. Measure the burst’s frequency shape and level, keep the timing of any breathy interval, and estimate pitch and harmonic amplitudes from the voiced vowel. Use those saved measurements to synthesize a brief filtered noise burst, any measured breathy interval, and then the vowel. The differences between “pa,” “ka,” and “ta” should come from what the app measures in my takes.
+Let me assign a synthesized syllable to a pose and play it with a deliberate one-shot trigger. Holding the pose should play it once, and I should be able to trigger it again intentionally. Keep that behavior compatible with the continuous vowel and fricative blending. Test the burst timing and the transition into the vowel, then tell me what I should listen for when comparing the three recordings.
+4. After the audio work is complete, add facial expressions as another way to control sound
+This is the only part where you can choose the interface. Add a Face mode to Motion Morph if it fits cleanly, or make a separate interface if that’s easier to teach and demo. Reuse the same recording, analysis, saved sound format, interpolation, and synthesis code either way.
+Use MediaPipe or a similar tracker. Start with mouth opening and mouth width as the two axes. Measure them relative to face size so moving toward the camera has less effect on the marker. Label the axes and show the marker live. If the two movements are hard to control independently, explain what you observed and try a pair that’s easier to use.
+Give me clear Teach and Play modes. In Teach, I want to use the spacebar or an on-screen button to start and stop a short recording while the app captures my expression. Let me preview and save the sound and expression together. Also let me select an existing recording and assign it while holding a silent expression, since speaking might change the expression I want to use. Use several stable camera frames to place the example so one noisy frame doesn’t decide where it goes.
+In Play, I should be able to make those expressions silently and hear the app synthesize the sounds. For example, I can teach one expression “ah” and another “shh,” then move between them and hear the blend while the percentages change. Make it obvious when the app is recording, analyzing, ready to save, or playing. Show a clear message if the camera loses my face. Add a short Next/Back walkthrough so I can teach two expressions and demonstrate the result.
+Please work through this in order. After each step, run the relevant checks and give me the exact clicks for a quick test. Tell me what you verified and what I still need to try with my own mic, camera, or ears. Keep `AI_USE.md` simple and document the actual changes and tests. Commit and push the completed work, verify the deployment, and send me the commit and live app links.
+```
+
+What changed:
+- **Cleanup.** The standalone Fricative Lab page, its tests and its notes were removed. Frequency Playground, saved recordings and maps were not touched. The reusable parts (finding the steady section, measuring the noise shape, test signals) moved into Motion Morph.
+- **Step 1, fricatives.** A steady "shh", "sss" or "fff" is recorded in Motion Morph's own Add a sound flow. The app finds the steadiest part of the take, averages the spectrum of short windows there, and saves that shape (24 bands, 200 Hz–12 kHz) as the sound's filter. The level is saved separately, and loudness changes over time are not part of the shape. Playback is generated noise through that filter. The old filter (24 bandpass filters side by side) blurred the shape by 7–8 dB, which made "shh" and "sss" sound alike, so it was replaced by one exact filter built from the shape. The Listen step draws the learned shape and how closely the synthesized noise follows it. Silent or too weak takes say to try again.
+- **Step 2, blending.** Two reasons the drawn "shh" line was hard to hear: "Preview along the line" puts the marker on the line, so it only ever plays the line, and the old filter flattened fricative shapes. The line's snippets were already kept as noise points (the take list shows how many were usable). A "🖱 Mouse moves the marker" switch now lets you compare mouse and arms at the same spot. Noise levels are blended along with the shapes, and the levels panel shows the resulting harmonic and noise levels.
+- **Step 3, pa/ka/ta.** Add a sound has a "⚡ Syllable" option. The app finds the burst, the breathy part and the start of the vowel, shows them on the waveform, and lets you drag the markers. It saves the burst's shape and level, the timing, and the vowel's pitch and harmonics, and rebuilds burst → breath → vowel. On the map a syllable is a one-shot diamond: entering its dashed ring plays it once, holding stays quiet, leaving and coming back plays it again, and "▶ Play again" replays it. It is never part of the continuous blend, which keeps playing underneath.
+- **Step 4, Face Morph** (`#/face-map`, a separate page). MediaPipe Face Landmarker measures mouth opening (y) and mouth width (x), divided by the distance between the outer eye corners so leaning in does not move the marker. Teach mode: Space or the button starts and stops a recording while the face is measured, and the expression is the median of the still frames. You can also give a silent expression an existing recording (from Motion Morph or Face Morph). Play mode blends the sounds with the same code as Motion Morph and shows the percentages and levels. A state bar shows Recording, Analyzing, Ready to save and Playing, and a message appears when the face is lost. "Fit the range to my face" measures how much opening and width move together and suggests eyebrow raise × mouth opening if they are strongly linked. There is an 8-step Next/Back walkthrough for teaching two expressions.
+
+What Claude tested, all simulated (generated recordings played through a fake microphone, generated arm poses and face landmarks, Playwright's mouse; the output was measured with an analyser, not listened to). 228 unit tests and the build pass.
+- Motion Morph sounds script, 24 of 24 checks:
+  - "shh" and "sss" got different saved shapes (centres 3.4 and 8.0 kHz). The synthesized output was centred at about 3.3 and 7.9 kHz.
+  - From vowel dot to "shh" dot, the share of energy on the harmonics went 100 % → 24 % → 2 %, with f0 staying 200 Hz. At "shh" the harmonic part was 0.
+  - A "shh" line drawn on the map kept 24 of 24 snippets.
+  - Mouse and arms at the same spot gave the same blend.
+  - pa, ta and ka got burst centres of about 1.1, 6.6 and 2.1 kHz. Dragging the vowel marker changed the saved timing by 30 ms. The rebuilt syllable kept the measured burst-to-vowel time.
+  - The one-shot played 0 → 1 → 1 (held) → 2 (left and came back).
+  - Everything came back the same after a reload.
+- Face Morph script, 22 of 22 checks:
+  - The marker moved only up for opening and only right for widening, and did not move when the face got 1.5× bigger.
+  - Space started and stopped a recording, and the expression came from the still frames.
+  - A take with the face lost kept the sound and asked to measure the expression again.
+  - The "ah" face played 100 % vowel, the "shh" face played noise only, and halfway played both with the shown percentages matching the synth.
+  - The real face model loaded from this site on Chromium's fake camera and reported a lost face.
+- The earlier Motion Morph (100/100), Vowel Morph, noise, drawn-take and Frequency Playground scripts still pass.
+
+What I still need to check myself:
+- Whether my real "shh", "sss" and "fff" sound like me.
+- Whether my "pa", "ta" and "ka" bursts are found, and whether the synthesized ones are distinguishable. Listen for the click (pa low, ka middle, ta high and sharp) and for the short breathy gap before the vowel.
+- Whether I can control mouth opening and width separately with my real face. The fake faces cannot test that, so the "Fit the range" message reports it.
+- How the camera and microphone behave in class.
+
 ### My own testing
 
 To confirm: recording and drawing with my own voice and microphone, listening to the blends, and trying the pose map (right elbow bend and left arm lift) with my own body in front of my laptop camera. For Motion Morph, also: starting from the empty map, recording "ah" and "ee" and placing one by clicking and one by pose, checking that bending only my right elbow moves the marker sideways and lifting only my left arm moves it up (with the mirrored preview), using Clear map and placing a recording again, recording a hum and a vowel, holding a pose after the countdown from a few steps back, drawing a take while singing ah → ee → oo, playing everything with my arms, and running "Adjust to my movement" and checking that my saved poses still play the same sounds.
-
-## Fricative Lab: recording and rebuilding a fricative (November 29, 2026)
-
-### Main build prompt
-
-Prompt (verbatim, sent November 29, 2026). ChatGPT helped me word it:
-
-<details>
-<summary>Full prompt</summary>
-
-> I want to work through Dr. Minces’s feedback one step at a time. For this step, please focus on recording and reconstructing a fricative in `aceyq/sound-lab`. Check what I already built in Frequency Playground’s Noise and fricatives workflow and in Motion Morph. Reuse the analysis and synthesis code where it actually fits. I want to be able to test whether the reconstruction works on its own before we put it on the map.
-> The main thing Dr. Minces emphasized was keeping the filter. If I record a steady “shh,” “sss,” or “fff,” the app should measure the shape of the recording’s frequency spectrum and save that shape with the sound. At playback, it should generate noise and filter it using that saved shape. “Shh” and “sss” should sound different because the app measured different frequency shapes from my recordings.
-> Please handle these two things separately:
->
-> * Frequency envelope: Measure which frequency bands are stronger or weaker in the recording. Use a steady portion of the fricative, average across short windows, and smooth the spectrum enough to capture its broad shape. Use that shape to set the filter gains on the generated noise. Check whether the existing eight-point filter captures the differences well enough before changing the representation.
-> * Loudness over time: Measure or handle overall level separately from the frequency shape. For a sustained preview, use a short fade in and out so I can listen without clicks. Keep the recording’s actual timing available for the later syllable work where timing matters.
->
-> Make sure the app can recognize a usable unvoiced noise segment even when there’s no reliable pitch. A sustained “shh” should be accepted as noise, and silence or a recording that’s too weak to analyze should get a clear retry message. Start with the unvoiced sounds. If the recording contains voicing, explain what the current analyzer can preserve before claiming it reconstructed both parts.
-> Give me an easy Original → Synthesized comparison, and show the estimated frequency shape so I can point to what the app learned. Check that two different recorded shapes produce measurably different synthesized spectra. Also check that the saved filter is still used when I reopen or reuse the sound. At the end, tell me exactly what to click to test “shh” and “sss” with my mic, and tell me what you verified versus what I still need to listen to myself.
->
-> Please implement this step, run the relevant tests and build, and give me the exact clicks for a quick manual check. Tell me what was verified by automated tests and what still needs my own mic, camera, or listening test. Add this main prompt and a short summary of the actual work and testing to AI_USE.md, noting that ChatGPT helped draft it. Keep the entry in the same simple style as the rest of the file. Commit and push the changes, verify the deployment, and send me the commit and live app links.
-
-</details>
-
-### What I wanted
-
-Dr. Minces's main point was to keep the filter. A recorded "shh", "sss" or "fff" should be measured, its spectral shape saved with the sound, and playback should be noise through that saved shape. I asked for the shape and the loudness to be handled separately, for a clear retry when a recording can't be used, and for its own page so I can test it before it goes on the map.
-
-### What Claude built
-
-Claude added a new page, **5. Fricative Lab**. It finds the steady part of a recording, averages the spectrum over many short windows, smooths it to a broad 48-point shape, and saves that shape as the sound's filter. Playback filters generated white noise with the saved shape. The level is saved separately: the steady part's average sets the loudness, the 2 s preview has short fades, and the level over time is saved for later syllable work. The page has Original → Synthesized buttons, a chart of the estimated shape, and retry messages for silent, weak, short, unsteady, pitched and low-noise recordings. A recording with a buzz under the hiss is saved as "noise part only", and the page says the buzz is not rebuilt.
-
-It reuses the microphone, recorder, FFT and pitch tracker from Frequency Playground, the 8-point filter fitter from Vowel filtering, and the low-pass voicing check from Motion Morph. Claude checked the existing 8-point filter before replacing it. It was close for "sss" and "fff", but 8.2 dB off for "shh", because its bands only cut and stop at 9 kHz, so high hiss leaks back in. So the measured shape is used, and the 8-point filter stays on the page as a comparison.
-
-### How it was tested
-
-Claude's checks passed: 219 unit tests (15 new), the build, the new browser script (28 of 28, with a simulated microphone) and the existing apps' browser checks (36 of 36). Generated "shh" and "sss" came back with clearly different spectra: about 17 dB apart, centred near 3.6 kHz and 8.1 kHz. Each followed its own saved shape within about 1.4 dB. The saved filter gave exactly the same sound after a reload, without the recording, and when imported in a fresh browser. These used generated noise, not my voice. I still need to record "shh" and "sss" myself and listen.

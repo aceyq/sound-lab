@@ -403,15 +403,39 @@ export function clearMap(project) {
   return { sounds, takes };
 }
 
+/**
+ * A clean saved noise part: { bands (the filter), levelDb, sectionSec, contour }.
+ * levelDb, sectionSec and contour exist only for sounds recorded after
+ * noise levels were kept (November 29, 2026); older sounds keep just bands.
+ */
+export function cleanNoise(n) {
+  if (!n || typeof n !== 'object') return null;
+  const bands = cleanBands(n.bands);
+  if (!bands.some((v) => v > 0)) return null;
+  const out = { bands };
+  if (Number.isFinite(Number(n.levelDb)) && n.levelDb !== null) out.levelDb = Number(n.levelDb);
+  if (Array.isArray(n.sectionSec) && n.sectionSec.length === 2 && n.sectionSec.every((v) => Number.isFinite(Number(v)))) out.sectionSec = n.sectionSec.map(Number);
+  if (n.contour && Number.isFinite(Number(n.contour.frameSec)) && Array.isArray(n.contour.db)) out.contour = { frameSec: Number(n.contour.frameSec), db: n.contour.db.map((v) => (Number.isFinite(Number(v)) ? Number(v) : -100)) };
+  return out;
+}
+
+/** A clean saved syllable (syllable-model.js); kept as saved, with its numbers checked. */
+export function cleanSyllable(an) {
+  const sy = an.syllable;
+  if (!sy || typeof sy !== 'object' || !sy.vowel || !(Number(sy.vowel.f0) > 0) || !Array.isArray(sy.vowel.amps)) return null;
+  return JSON.parse(JSON.stringify({ kind: 'syllable', status: 'ok', f0: Number(sy.vowel.f0), amps: [], syllable: sy, ...(an.summary ? { summary: an.summary } : {}) }));
+}
+
 /** A clean analysis: pitched { kind, status, f0, amps } or noise { kind: 'noise', status, f0: null, amps: [], noise: { bands } } (null if unplayable). */
 export function cleanAnalysis(an) {
   if (!an || typeof an !== 'object') return null;
   const sm = an.summary && typeof an.summary === 'object' ? { summary: JSON.parse(JSON.stringify(an.summary)) } : {};
   if (an.kind === 'noise') {
-    const bands = cleanBands(an.noise && an.noise.bands);
-    if (!bands.some((v) => v > 0)) return null;
-    return { kind: 'noise', status: 'ok', f0: null, amps: [], noise: { bands }, ...sm };
+    const noise = cleanNoise(an.noise);
+    if (!noise) return null;
+    return { kind: 'noise', status: 'ok', f0: null, amps: [], noise, ...sm };
   }
+  if (an.kind === 'syllable') return cleanSyllable(an);
   const f0 = Number(an.f0);
   if (!(f0 > 0) || !Array.isArray(an.amps)) return null;
   const amps = new Array(MAX_HARMONICS).fill(0);
@@ -460,7 +484,7 @@ export function takeToAngles(take, cal) {
   return {
     ...take,
     path: take.path.map((p) => ({ ...A(p), t: p.t })),
-    points: take.points.map((p) => ({ ...A(p), t: p.t, kind: p.kind || 'pitched', voiced: p.voiced ?? 1, f0: p.f0, amps: p.amps, bands: p.bands || null, status: p.status })),
+    points: take.points.map((p) => ({ ...A(p), t: p.t, kind: p.kind || 'pitched', voiced: p.voiced ?? 1, f0: p.f0, amps: p.amps, bands: p.bands || null, noiseDb: p.noiseDb ?? null, status: p.status })),
   };
 }
 
@@ -496,7 +520,7 @@ export function cleanPoseTake(t) {
       bend: +p.bend, lift: +p.lift, t: num(p.t) ? +p.t : 0, kind,
       voiced: kind === 'noise' ? 0 : kind === 'mixed' ? Math.max(0, Math.min(1, num(p.voiced) ? +p.voiced : 0.5)) : 1,
       f0: kind === 'noise' ? null : +p.f0, amps: kind === 'noise' ? new Array(MAX_HARMONICS).fill(0) : amps(p.amps),
-      bands: kind === 'pitched' ? null : cleanBands(p.bands), status: p.status === 'warning' ? 'warning' : 'ok',
+      bands: kind === 'pitched' ? null : cleanBands(p.bands), noiseDb: kind !== 'pitched' && num(p.noiseDb) ? +p.noiseDb : null, status: p.status === 'warning' ? 'warning' : 'ok',
     };
   });
   const path = (Array.isArray(t.path) ? t.path : []).filter((p) => p && num(p.bend) && num(p.lift) && num(p.t)).map((p) => ({ bend: +p.bend, lift: +p.lift, t: +p.t }));

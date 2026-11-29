@@ -17,6 +17,7 @@
 //     parts are kept (kind 'mixed': f0 + harmonics, noise bands, voiced share).
 import { noiseSpectrum, classifyNoise, strongestBand, mixedPart, findPitch } from './pose-sound.js';
 import { MAX_HARMONICS } from '../frequency/vowel-model.js';
+import { findSteadySegment, levelContour } from './noise-shape.js';
 
 export const REC_SEC = 3;
 export const SKIP_START_SEC = 0.4;
@@ -30,6 +31,7 @@ export function steadySection(durSec) {
 }
 
 const TIPS = {
+  weak: 'The sound was too weak to measure its shape. Move a little closer (about a hand’s width) and make it a bit louder, then try again. A quiet “fff” needs the microphone closest.',
   silent: 'I could not hear anything. Check that the right microphone is selected and allowed, move a little closer, and make the sound for the whole 3 seconds.',
   'not-periodic': 'The sound had no clear, steady pitch and was not a clear hiss either. Pitched sounds that work: sung vowels (“ah”, “ee”, “oo”), humming (“mmm”). Unvoiced fricatives that work: a steady “sss”, “shh” or “fff” close to the microphone. Clicks, speech, voiced fricatives (“zzz”, “vvv”) and noisy rooms cannot be rebuilt.',
   mixed: 'Make either one steady pitched sound (a vowel or a hum) or one steady unvoiced hiss (“sss”, “shh”, “fff”), not a mix. A voiced fricative (“zzz”, “vvv”) works when its buzz has a steady pitch; this one did not have one.',
@@ -60,13 +62,24 @@ export function analyzeMySound(rec) {
     const code = p ? p.code : 'not-periodic';
     // No pitch: is it an unvoiced fricative? Then keep it as a noise sound.
     if (code !== 'silent') {
-      const spec = noiseSpectrum(rec.samples, rec.sampleRate, { from, to });
+      // A fricative's filter comes from its steadiest part (onset and release left out),
+      // found from the level over time; the fixed middle section is the fallback.
+      const steady = findSteadySegment(rec.samples, rec.sampleRate);
+      const nFrom = steady.ok ? steady.from : from;
+      const nTo = steady.ok ? steady.to : to;
+      const nSec = steady.ok ? [steady.startSec, steady.endSec] : [Math.round(section.start * 100) / 100, Math.round(section.end * 100) / 100];
+      const spec = noiseSpectrum(rec.samples, rec.sampleRate, { from: nFrom, to: nTo });
       const share = r.stats.framesTotal ? r.stats.framesPeriodic / r.stats.framesTotal : 0;
       const c = classifyNoise(spec, share);
+      if (!c.ok && c.code === 'silent') {
+        return { ok: false, analysis: null, section, code: 'weak', reason: `The sound is too weak to analyze (${spec.levelDb.toFixed(0)} dBFS; at least −50 dBFS is needed to trust its frequency shape).`, tip: TIPS.weak, warnings };
+      }
       if (c.ok) {
+        const contour = levelContour(rec.samples, rec.sampleRate);
         const summary = {
           kind: 'noise',
-          sectionSec: [Math.round(section.start * 100) / 100, Math.round(section.end * 100) / 100],
+          sectionSec: nSec,
+          steady: steady.ok,
           framesPeriodic: r.stats.framesPeriodic,
           framesTotal: r.stats.framesTotal,
           levelDb: Math.round(spec.levelDb * 10) / 10,
@@ -75,7 +88,13 @@ export function analyzeMySound(rec) {
           strongestBand: strongestBand(spec.bands),
           warnings: [],
         };
-        return { ok: true, analysis: { kind: 'noise', status: 'ok', f0: null, amps: [], noise: { bands: spec.bands }, summary }, section, code: null, reason: '', tip: '', warnings: [] };
+        const noise = {
+          bands: spec.bands, // the saved filter: band levels of the averaged spectrum, strongest = 1
+          levelDb: Math.round(spec.levelDb * 10) / 10, // the steady part's level, kept apart from the shape
+          sectionSec: nSec,
+          contour: { frameSec: contour.frameSec, db: contour.db.map((v) => Math.round(v * 10) / 10) }, // level over time
+        };
+        return { ok: true, analysis: { kind: 'noise', status: 'ok', f0: null, amps: [], noise, summary }, section: { start: nSec[0], end: nSec[1] }, code: null, reason: '', tip: '', warnings: [] };
       }
       if (c.code === 'mixed' || c.code === 'low-noise') {
         return { ok: false, analysis: null, section, code: c.code, reason: c.reason, tip: TIPS[c.code], warnings };

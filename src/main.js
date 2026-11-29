@@ -3,7 +3,7 @@ import * as frequencyPage from './pages/frequency/index.js';
 import * as motionScorePage from './pages/motion-score/index.js';
 import * as vowelMorphPage from './pages/vowel-morph/index.js';
 import * as poseMapPage from './pages/pose-map/index.js';
-import * as fricativeLabPage from './pages/fricative-lab/index.js';
+import * as faceMapPage from './pages/face-map/index.js';
 import * as controllerPage from './pages/motion-score/controller.js';
 
 // Hash routing (#/frequency) works on GitHub Pages sub-paths without any
@@ -13,12 +13,12 @@ const routes = {
   '/motion-score': motionScorePage,
   '/vowel-morph': vowelMorphPage,
   '/pose-map': poseMapPage,
-  '/fricative-lab': fricativeLabPage,
+  '/face-map': faceMapPage,
   // Phone companion page, reached through the pairing link / QR code.
   '/controller': controllerPage,
 };
 // Old link from the previous Project 2.
-const aliases = { '/air-canvas': '/motion-score', '/tilt-map': '/pose-map', '/motion-morph': '/pose-map' };
+const aliases = { '/air-canvas': '/motion-score', '/tilt-map': '/pose-map', '/motion-morph': '/pose-map', '/face-morph': '/face-map' };
 
 const outlet = document.getElementById('app');
 let current = null;

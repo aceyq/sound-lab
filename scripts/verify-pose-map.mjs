@@ -330,7 +330,7 @@ await record('sss', ['noise', 'sss']);
 d = await dbg();
 const heardS = await page.locator('.pm-heard').textContent();
 const sss = sound(d, 'sss');
-check('A steady “sss” (simulated high-passed hiss) is kept as a NOISE sound: no f0, a noise spectrum', d.flow.step === 'listen' && sss && sss.analysis.kind === 'noise' && sss.analysis.f0 === null && sss.analysis.noise.bands.length === 24 && /no pitch/.test(heardS) && /white noise shaped by 24 band filters/.test(heardS) && await page.locator('.pm-draft-noise').count() === 1,
+check('A steady “sss” (simulated high-passed hiss) is kept as a NOISE sound: no f0, a noise spectrum', d.flow.step === 'listen' && sss && sss.analysis.kind === 'noise' && sss.analysis.f0 === null && sss.analysis.noise.bands.length === 24 && /no pitch/.test(heardS) && /white noise through a filter with exactly that shape/.test(heardS) && await page.locator('.pm-draft-shape').count() === 1,
   `centre ${sss && sss.analysis.summary.centroidHz} Hz, strongest band ${sss && sss.analysis.summary.strongestBand}`);
 await page.locator('.pm-add .pm-synth').click(); await wait(250);
 d = await dbg();
@@ -502,7 +502,7 @@ await page.reload();
 await page.waitForFunction(() => window.__poseMap);
 await page.evaluate(() => { window.__feedOn = true; });
 d = await dbg();
-check('After reload: recordings, placements, take and range are kept', JSON.stringify(d.project) === keep && d.onMap.length === 2);
+check('After reload: recordings, placements, take and range are kept', JSON.stringify(d.project) === keep && d.onMap.length === 2, JSON.stringify(d.project) === keep ? '' : (() => { const a = JSON.stringify(d.project); const b = keep; let i = 0; while (i < a.length && a[i] === b[i]) i++; return `differs at ${i}: …${b.slice(Math.max(0, i - 80), i + 60)}… vs …${a.slice(Math.max(0, i - 80), i + 60)}…`; })());
 check('After reload: ▶ Original is still available (audio stored in this browser)', await page.locator('.pm-row[data-id] button', { hasText: 'Original' }).count() >= 1);
 
 // ── 9b. a map saved by the previous version (old range, old elbow measurement) ──

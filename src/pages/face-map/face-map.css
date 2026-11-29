@@ -1,0 +1,24 @@
+/* Face Morph (#/face-map); map, rows and weights reuse Motion Morph's styles */
+.fm-preview { position: relative; width: 100%; max-width: 480px; aspect-ratio: 4 / 3; background: #0b0f14; border-radius: 10px; overflow: hidden; }
+.fm-preview video { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.fm-overlay { width: 100%; height: 100%; display: block; }
+.fm-lost { margin-top: 8px; padding: 6px 10px; border-radius: 6px; background: rgba(255, 166, 87, 0.15); color: #ffa657; font-weight: 600; }
+.fm-lost[hidden] { display: none; }
+.fm-features { display: grid; gap: 6px; margin: 8px 0; }
+.fm-feat { border-left: 4px solid; padding: 2px 8px; }
+.fm-couple, .fm-fit-msg { margin: 8px 0; color: var(--muted, #8b98a5); }
+.fm-modes { margin-bottom: 8px; }
+.fm-modes .btn[aria-pressed="true"] { background: #2f81f7; color: #fff; }
+.fm-state { font-size: 1.15rem; font-weight: 700; padding: 8px 12px; border-radius: 8px; margin-bottom: 8px; background: var(--card-2, #161b22); }
+.fm-state.rec { background: #5a1d1d; color: #ffb4ab; }
+.fm-state.busy { background: #3a3220; color: #ffd866; }
+.fm-state.ready { background: #1d3a24; color: #7ee787; }
+.fm-state.play { background: #1d2c4a; color: #79c0ff; }
+.fm-square-wrap { position: relative; }
+.fm-map-lost { position: absolute; left: 50%; top: 12px; transform: translateX(-50%); max-width: 80%; padding: 6px 12px; border-radius: 6px; background: rgba(90, 40, 0, 0.85); color: #ffd8b0; font-weight: 600; text-align: center; }
+.fm-ax-title { font: 700 26px system-ui, sans-serif; }
+.fm-ax-end { font: 600 20px system-ui, sans-serif; }
+.fm-result { margin-top: 10px; padding: 10px; border: 1px solid var(--border, #30363d); border-radius: 8px; display: grid; gap: 8px; }
+.fm-warn { color: #ffa657; }
+.fm-msg { margin-top: 8px; }
+.fm-sim label { margin: 4px 0; }

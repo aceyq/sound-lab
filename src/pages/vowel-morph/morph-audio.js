@@ -109,7 +109,7 @@ export class MorphAudio {
    * is set from samples[levelFrom, levelTo) (the analyzed section), so the
    * silence around a take does not make it louder.
    */
-  playOriginal(rec, { from = 0, to = rec.samples.length, levelFrom = from, levelTo = to, vowelId = null, label = '' } = {}) {
+  playOriginal(rec, { from = 0, to = rec.samples.length, levelFrom = from, levelTo = to, vowelId = null, label = '', scale = 1 } = {}) {
     try {
       this.ensure();
     } catch (e) {
@@ -126,7 +126,8 @@ export class MorphAudio {
     const src = ctx.createBufferSource();
     src.buffer = buf;
     const gain = ctx.createGain();
-    const level = originalLevel(rec.samples.subarray(Math.max(0, levelFrom), Math.min(rec.samples.length, levelTo)));
+    // `scale` (Motion Morph): a fricative's original plays at its saved level relative to a vowel, like its synthesized version
+    const level = Math.min(originalLevel(rec.samples.subarray(Math.max(0, levelFrom), Math.min(rec.samples.length, levelTo))) * scale, ORIGINAL_PEAK_LIMIT / Math.max(1e-9, peakOf(rec.samples.subarray(Math.max(0, levelFrom), Math.min(rec.samples.length, levelTo)))));
     const now = ctx.currentTime;
     const dur = part.length / rec.sampleRate;
     const fade = Math.min(0.01, dur / 4);
@@ -249,6 +250,12 @@ export class MorphAudio {
     this.error = String(e && e.message || e);
     this.onChange();
   }
+}
+
+function peakOf(part) {
+  let p = 0;
+  for (let i = 0; i < part.length; i++) p = Math.max(p, Math.abs(part[i]));
+  return p;
 }
 
 /** Gain that gives the original the synthesizer's RMS level (peak ≤ 0.9). */

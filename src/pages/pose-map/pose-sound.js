@@ -29,6 +29,8 @@ export const NOISE_LO_HZ = 200;
 export const NOISE_HI_HZ = 12000;
 export const NOISE_BANDS = 24;
 export const NOISE_TARGET_RMS = 0.1; // same loudness target as the harmonic synth (TARGET_RMS)
+// A fricative recorded at this level (dBFS) plays as loud as a vowel; see noise-shape.js noiseLevelGain.
+export const NOISE_REF_DB = -28;
 
 /** Band edges in Hz (NOISE_BANDS + 1 values, log-spaced). */
 export function bandEdges() {
@@ -130,10 +132,14 @@ export function soundParams(analysis) {
   const amps = new Array(MAX_HARMONICS).fill(0);
   if (Array.isArray(analysis.amps)) for (let i = 0; i < MAX_HARMONICS && i < analysis.amps.length; i++) { const v = Number(analysis.amps[i]); amps[i] = Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0; }
   const hasPitch = f0 > 0 && amps.some((v) => v > 0);
-  if (analysis.kind === 'noise') return hasBands ? { kind: 'noise', voiced: 0, f0: NaN, amps: new Array(MAX_HARMONICS).fill(0), bands } : null;
+  // the noise part's saved level (dBFS of the recording), kept apart from its shape; null for sounds saved before levels were kept
+  const rawDb = analysis.noise && analysis.noise.levelDb != null ? analysis.noise.levelDb : analysis.noiseDb;
+  const noiseDb = rawDb != null && Number.isFinite(Number(rawDb)) ? Number(rawDb) : null;
+  if (analysis.kind === 'syllable') return null; // a one-shot: played by its trigger, never part of the continuous blend
+  if (analysis.kind === 'noise') return hasBands ? { kind: 'noise', voiced: 0, f0: NaN, amps: new Array(MAX_HARMONICS).fill(0), bands, noiseDb } : null;
   if (analysis.kind === 'mixed' && hasPitch && hasBands) {
     const v = Math.max(0, Math.min(1, Number(analysis.voiced)));
-    return { kind: 'mixed', voiced: Number.isFinite(v) ? v : 0.5, f0, amps, bands };
+    return { kind: 'mixed', voiced: Number.isFinite(v) ? v : 0.5, f0, amps, bands, noiseDb };
   }
   return hasPitch ? { kind: 'pitched', voiced: 1, f0, amps, bands: null } : null;
 }
@@ -180,6 +186,13 @@ export function blendSounds(items, { mode = 'layer', sampleRate = 48000 } = {}) 
     bands = new Array(NOISE_BANDS).fill(0);
     list.forEach((it, i) => { if (!nw[i]) return; const w = nw[i] / nh; for (let b = 0; b < NOISE_BANDS; b++) bands[b] += w * it.params.bands[b]; });
   }
+  // The noise level (dBFS of each recording, separate from its shape) is averaged in dB over the
+  // noise shares, like the shape; sources without a saved level count as the reference level.
+  let noiseDb = null;
+  if (nh > 0 && list.some((it, i) => nw[i] > 0 && Number.isFinite(it.params.noiseDb))) {
+    noiseDb = 0;
+    list.forEach((it, i) => { if (nw[i]) noiseDb += (nw[i] / nh) * (Number.isFinite(it.params.noiseDb) ? it.params.noiseDb : NOISE_REF_DB); });
+  }
   if (mode === 'morph' && ph > 0 && nh > 0) {
     // Shared spectral shapes: each part's shape is every source's shape averaged in dB by the
     // source's FULL weight. A source lends its own shape for that part when it has one (a vowel's
@@ -194,9 +207,9 @@ export function blendSounds(items, { mode = 'layer', sampleRate = 48000 } = {}) 
     const peakA = Math.max(...mAmps);
     const mBands = BAND_CENTERS.map((c) => 10 ** (shapeN(c) / 20));
     const peakB = Math.max(...mBands);
-    return { f0, amps: mAmps.map((a) => (peakA > 0 ? a / peakA : 0)), harm: H, noise: N, bands: mBands.map((b) => (peakB > 0 ? b / peakB : 0)), mode: 'morph', envelope: Array.from(env) };
+    return { f0, amps: mAmps.map((a) => (peakA > 0 ? a / peakA : 0)), harm: H, noise: N, bands: mBands.map((b) => (peakB > 0 ? b / peakB : 0)), noiseDb, mode: 'morph', envelope: Array.from(env) };
   }
-  return { f0, amps: amps.map((a) => Math.min(1, a)), harm: H, noise: N, bands, mode: 'layer' };
+  return { f0, amps: amps.map((a) => Math.min(1, a)), harm: H, noise: N, bands, noiseDb, mode: 'layer' };
 }
 
 // ── shared spectral envelope (for 'morph' blending) ──
@@ -279,9 +292,9 @@ export function asParams(b) {
   const hasPitch = Number.isFinite(b.f0) && b.harm > 0;
   const hasNoise = !!b.bands && b.noise > 0;
   if (hasPitch && !hasNoise) return { kind: 'pitched', voiced: 1, f0: b.f0, amps: b.amps, bands: null };
-  if (!hasPitch && hasNoise) return { kind: 'noise', voiced: 0, f0: NaN, amps: new Array(MAX_HARMONICS).fill(0), bands: b.bands };
+  if (!hasPitch && hasNoise) return { kind: 'noise', voiced: 0, f0: NaN, amps: new Array(MAX_HARMONICS).fill(0), bands: b.bands, noiseDb: b.noiseDb ?? null };
   if (!hasPitch && !hasNoise) return null;
-  return { kind: 'mixed', voiced: b.harm, f0: b.f0, amps: b.amps, bands: b.bands };
+  return { kind: 'mixed', voiced: b.harm, f0: b.f0, amps: b.amps, bands: b.bands, noiseDb: b.noiseDb ?? null };
 }
 
 /**
@@ -387,7 +400,7 @@ export function snippetSound(x, sampleRate, { from, to }, pitch) {
   const share = pitch.stats && pitch.stats.framesTotal ? pitch.stats.framesPeriodic / pitch.stats.framesTotal : 0;
   // a short snippet's periodic share is noisy: only the level and the spectrum decide here
   const c = classifyNoise(spec, Math.min(share, NOISE_RULES.maxPeriodicShare));
-  if (c.ok) return { outcome: 'noise', params: { kind: 'noise', voiced: 0, f0: NaN, amps: new Array(MAX_HARMONICS).fill(0), bands: spec.bands } };
+  if (c.ok) return { outcome: 'noise', params: { kind: 'noise', voiced: 0, f0: NaN, amps: new Array(MAX_HARMONICS).fill(0), bands: spec.bands, noiseDb: Math.round(spec.levelDb * 10) / 10 } };
   return { outcome: c.code === 'silent' ? 'silent' : 'unreliable' };
 }
 

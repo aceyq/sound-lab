@@ -4,21 +4,30 @@
 //
 //   48 sines (n × f0) ─▶ harmonic gain (√H) ─┐
 //                                             ├─▶ volume ─▶ gate ─▶ speakers
-//   white noise ─▶ 24 band-pass filters ─▶ noise gain (√N) ─┘
+//   white noise ─▶ FIR filter (saved shape) ─▶ noise gain (√N × level) ─┘
 //
-// params come from blendSounds() (pose-sound.js): { f0, amps, harm, noise, bands }.
+// params come from blendSounds() (pose-sound.js): { f0, amps, harm, noise, bands, noiseDb }.
+// The noise filter is a linear-phase FIR designed from the (blended) saved
+// band levels (noise-shape.js firFromBands), run in a ConvolverNode. When the
+// shape changes as you move, a new FIR is loaded into a second convolver and
+// the two are crossfaded (XFADE_SEC), so the filter glides without clicks.
+// noiseDb (the recordings' level, kept apart from the shape) sets the noise
+// part's loudness (noiseLevelGain).
 // Nothing ever plays two recordings at once: the original recording is only a
 // separate preview (MorphAudio.playOriginal), and starting it stops the synth.
 // When no pitched sound contributes (f0 is NaN) the oscillators keep their
 // last frequency at gain 0; no pitch is invented.
 import { MorphAudio, SMOOTH_SEC } from '../vowel-morph/morph-audio.js';
 import { noiseLoop } from '../frequency/vowel-filter.js';
-import { NOISE_BANDS, noiseFilterTargets, partGains, BAND_CENTERS, BAND_EDGES } from './pose-sound.js';
+import { partGains, BAND_CENTERS, BAND_EDGES } from './pose-sound.js';
+import { firFromBands, noiseLevelGain } from './noise-shape.js';
 import { HARMONICS } from '../vowel-morph/morph-model.js';
 
 const FADE_IN = 0.03;
 const FADE_OUT = 0.04;
 const PARK_F0 = 220;
+const XFADE_SEC = 0.05; // crossfade between the old and the new noise filter
+const FIR_EVERY_MS = 70; // at most one new filter this often while the shape moves
 
 export class PoseAudio extends MorphAudio {
   ensure() {
@@ -114,17 +123,17 @@ export class PoseAudio extends MorphAudio {
     voice.noiseFade = ctx.createGain();
     voice.noiseFade.gain.setValueAtTime(0, now);
     voice.noiseFade.gain.linearRampToValueAtTime(1, now + FADE_IN);
-    voice.filters = [];
-    voice.filterGains = [];
-    for (let i = 0; i < NOISE_BANDS; i++) {
-      const f = ctx.createBiquadFilter();
-      f.type = 'bandpass';
+    // two convolvers (the current filter and the next one) with crossfade gains
+    voice.convs = [0, 1].map(() => {
+      const conv = ctx.createConvolver();
+      conv.normalize = false;
       const g = ctx.createGain();
       g.gain.value = 0;
-      src.connect(f).connect(g).connect(voice.noiseOut);
-      voice.filters.push(f);
-      voice.filterGains.push(g);
-    }
+      src.connect(conv).connect(g).connect(voice.noiseOut);
+      return { conv, g, key: null };
+    });
+    voice.active = 0;
+    voice.firAt = -Infinity;
     voice.noiseOut.connect(voice.noiseFade).connect(this.volume);
     voice.noiseSrc = src;
     src.start(now);
@@ -151,6 +160,7 @@ export class PoseAudio extends MorphAudio {
       harm: params.harm ?? 1,
       noise: params.noise ?? 0,
       bands: params.bands ? [...params.bands] : null,
+      noiseDb: Number.isFinite(params.noiseDb) ? params.noiseDb : null,
     };
   }
 
@@ -159,20 +169,44 @@ export class PoseAudio extends MorphAudio {
     const now = ctx.currentTime;
     const full = this._fullParams(params);
     const g = partGains({ harm: Number.isFinite(full.f0) ? full.harm : 0, noise: full.bands ? full.noise : 0 });
+    const level = full.bands ? noiseLevelGain(full.noiseDb) : 1;
     const set = (param, v) => (immediate ? param.setValueAtTime(v, now) : param.setTargetAtTime(v, now, SMOOTH_SEC));
     set(voice.harmGain.gain, g.harm);
-    set(voice.noiseOut.gain, g.noise);
-    const targets = full.bands ? noiseFilterTargets(full.bands, ctx.sampleRate) : null;
-    voice.filters.forEach((f, i) => {
-      if (targets) {
-        set(f.frequency, targets[i].freq);
-        set(f.Q, targets[i].Q);
-      }
-      set(voice.filterGains[i].gain, targets ? targets[i].gain : 0);
-    });
+    set(voice.noiseOut.gain, g.noise * level);
+    if (full.bands) this._loadFilter(voice, full.bands, immediate);
     voice.params = full;
-    voice.parts = g;
-    voice.noiseTargets = targets;
+    voice.parts = { ...g, noiseLevel: level };
+  }
+
+  /** Loads the FIR for `bands` into the idle convolver and crossfades to it (throttled; the last shape always wins). */
+  _loadFilter(voice, bands, immediate) {
+    const key = bands.map((b) => (b > 0 ? Math.round(40 * Math.log10(b)) : -999)).join(','); // 0.5 dB steps
+    const cur = voice.convs[voice.active];
+    if (cur.key === key) { voice.pendingBands = null; return; }
+    const nowMs = performance.now();
+    if (!immediate && nowMs - voice.firAt < FIR_EVERY_MS) {
+      voice.pendingBands = bands;
+      if (!voice.pendingTimer) voice.pendingTimer = setTimeout(() => { voice.pendingTimer = 0; if (voice.pendingBands && this.voice === voice) this._loadFilter(voice, voice.pendingBands, false); }, FIR_EVERY_MS);
+      return;
+    }
+    const ctx = this.ctx;
+    const h = firFromBands(bands, ctx.sampleRate);
+    const buf = ctx.createBuffer(1, h.length, ctx.sampleRate);
+    buf.copyToChannel(h, 0);
+    const nextI = cur.key == null ? voice.active : 1 - voice.active;
+    const next = voice.convs[nextI];
+    next.conv.buffer = buf;
+    next.key = key;
+    next.fir = h;
+    const now = ctx.currentTime;
+    if (nextI === voice.active) { next.g.gain.setValueAtTime(1, now); } else {
+      next.g.gain.cancelScheduledValues(now); next.g.gain.setValueAtTime(0, now); next.g.gain.linearRampToValueAtTime(1, now + XFADE_SEC);
+      cur.g.gain.cancelScheduledValues(now); cur.g.gain.setValueAtTime(cur.g.gain.value, now); cur.g.gain.linearRampToValueAtTime(0, now + XFADE_SEC);
+      voice.active = nextI;
+    }
+    voice.firAt = nowMs;
+    voice.firLoads = (voice.firLoads || 0) + 1;
+    voice.pendingBands = null;
   }
 
   _disposeVoice(voice) {
@@ -194,8 +228,9 @@ export class PoseAudio extends MorphAudio {
     d.output = this.voice ? this.measureOutput() : null;
     if (this.voice) {
       d.params = { ...this.voice.params, amps: [...this.voice.params.amps], bands: this.voice.params.bands ? [...this.voice.params.bands] : null };
+      d.noiseLevel = this.voice.parts ? this.voice.parts.noiseLevel : null;
       d.parts = this.voice.parts ? { ...this.voice.parts } : null;
-      d.noiseFilters = this.voice.noiseTargets ? this.voice.noiseTargets.length : 0;
+      d.noiseFilter = this.voice.convs ? { taps: this.voice.convs[this.voice.active].fir ? this.voice.convs[this.voice.active].fir.length : 0, loads: this.voice.firLoads || 0 } : null;
       d.harmGain = this.voice.harmGain ? this.voice.harmGain.gain.value : null;
       d.noiseGain = this.voice.noiseOut ? this.voice.noiseOut.gain.value : null;
     }

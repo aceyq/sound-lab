@@ -43,7 +43,7 @@ export function analyzePoseTake({ samples, sampleRate, startMs, path, analyze = 
     const p = r.params;
     points.push({
       x: pos.x, y: pos.y, t: Math.round(tAbs - t0), kind: p.kind, voiced: p.voiced,
-      f0: Number.isFinite(p.f0) ? p.f0 : null, amps: p.amps, bands: p.bands, status: pitch.status === 'warning' ? 'warning' : 'ok',
+      f0: Number.isFinite(p.f0) ? p.f0 : null, amps: p.amps, bands: p.bands, noiseDb: p.noiseDb ?? null, status: pitch.status === 'warning' ? 'warning' : 'ok',
     });
   }
   return { points, stats, startOffsetMs: startMs - t0 };
@@ -87,7 +87,7 @@ export function reanalyzePoseTake(take, rec) {
   const a = analyzePoseTake({ samples: rec.samples, sampleRate: rec.sampleRate, startMs: path[0].t + off, path });
   return {
     ...take,
-    points: a.points.map((q) => ({ bend: r1(q.x), lift: r1(q.y), t: q.t, kind: q.kind, voiced: q.voiced, f0: q.f0, amps: q.amps, bands: q.bands, status: q.status })),
+    points: a.points.map((q) => ({ bend: r1(q.x), lift: r1(q.y), t: q.t, kind: q.kind, voiced: q.voiced, f0: q.f0, amps: q.amps, bands: q.bands, noiseDb: q.noiseDb ?? null, status: q.status })),
     stats: a.stats,
     startOffsetMs: off,
     analysisVersion: TAKE_ANALYSIS_VERSION,

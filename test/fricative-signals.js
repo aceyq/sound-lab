@@ -51,3 +51,40 @@ export function fakeRecording(kind, { sr = SR, levelDb = -24, holdSec = 2, padSe
   }
   return { samples: out, sampleRate: sr };
 }
+
+const BURSTS = {
+  pa: [['lp', 1500, 0.7]], // labial: weak, low and flat
+  ta: [['hp', 3500, 0.8], ['lp', 9000, 0.7]], // alveolar: high
+  ka: [['bp', 1800, 2.5]], // velar: compact, mid
+};
+/**
+ * A "syllable" take: 0.3 s closure (faint room noise), a burst (burstMs of
+ * filtered noise), a breathy interval (breathMs of broad noise), then a
+ * 0.5 s "ah" (harmonics of f0 with a falling spectrum). Returns
+ * { samples, sampleRate, truth: { burstSec, onsetSec } }.
+ */
+export function fakeSyllable(kind, { sr = SR, burstMs = 8, breathMs = 45, f0 = 200, seed = 5, burstDb = -18, breathDb = -30, vowelDb = -20 } = {}) {
+  const r = rng(seed);
+  const lead = Math.round(0.3 * sr); const bN = Math.round((burstMs / 1000) * sr); const brN = Math.round((breathMs / 1000) * sr); const vN = Math.round(0.5 * sr);
+  const n = lead + bN + brN + vN + Math.round(0.2 * sr);
+  const out = new Float32Array(n);
+  for (let i = 0; i < n; i++) out[i] = 10 ** (-75 / 20) * Math.sqrt(3) * (2 * r() - 1);
+  const shaped = (len, chain, levelDb) => {
+    let x = Float64Array.from({ length: len + 2000 }, () => 2 * r() - 1);
+    for (const [t, f, q] of chain) x = biquad(x, t, f, q, sr);
+    x = x.subarray(2000);
+    let q = 0; for (const v of x) q += v * v;
+    const g = 10 ** (levelDb / 20) / Math.sqrt(q / len);
+    return x.map((v) => v * g);
+  };
+  const b = shaped(bN, BURSTS[kind], burstDb);
+  for (let i = 0; i < bN; i++) out[lead + i] += b[i] * Math.exp((-2 * i) / bN);
+  const br = shaped(brN, [['hp', 500, 0.7]], breathDb);
+  for (let i = 0; i < brN; i++) out[lead + bN + i] += br[i];
+  const v0 = lead + bN + brN;
+  let q = 0; const tmp = new Float64Array(vN);
+  for (let i = 0; i < vN; i++) { let s = 0; for (let h = 1; h * f0 < 5000; h++) s += Math.sin((2 * Math.PI * h * f0 * i) / sr) * (h <= 4 ? 1 : 4 / h) / h; tmp[i] = s; q += s * s; }
+  const g = 10 ** (vowelDb / 20) / Math.sqrt(q / vN);
+  for (let i = 0; i < vN; i++) out[v0 + i] += g * tmp[i] * Math.min(1, i / (0.01 * sr)) * Math.min(1, (vN - i) / (0.03 * sr));
+  return { samples: out, sampleRate: sr, truth: { burstSec: lead / sr, onsetSec: v0 / sr } };
+}

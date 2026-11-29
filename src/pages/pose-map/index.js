@@ -37,6 +37,9 @@ import { PoseTracker } from './pose-tracker.js';
 import { poseTourSteps } from './pose-tour.js';
 import * as store from './pose-store.js';
 import { analyzeMySound, warningText, REC_SEC } from './sound-analysis.js';
+import { firFromBands, convolve, whiteNoise, noiseLevelGain, bandDistanceDb, bandStats, NOISE_REF_DB } from './noise-shape.js';
+import { noiseSpectrum } from './pose-sound.js';
+import { analyzeSyllable, renderSyllable, describeSyllable, SYLLABLES, SYL_REC_SEC } from './syllable-model.js';
 import {
   LM, BEND_JOINTS, LIFT_JOINTS, LOST_GRACE_MS, DEFAULT_CAL, CLAP_BUFFER, PROJECT_KEY,
   poseAngles, anglesToPoint, pointToAngles, heldAngles, smoothAngles, estimateRange, scaleRange, setRangeEnd,
@@ -109,7 +112,11 @@ export function mount(root) {
     selectedId: null, ghosts: [], ghostUntil: 0,
     prevCal: null, prevSource: 'default', rangeMsg: '',
     replay: null, previewUntil: 0, gateWanted: null, drawStatus: '', mapMsg: '', tick: 0, groups: [],
+    input: 'arms', mouseDot: null, mouseDown: false, // 'mouse': the marker follows the mouse on the map (to compare with arm input)
+    oneShots: [], // syllables played (for the readout and the checks)
   };
+  const sylTriggers = new Map(); // sound id → RegionTrigger (one-shot syllables on the map)
+  const SYL_RING = 0.07; // map units: a syllable plays once when the marker enters this ring
   if (justMigrated) {
     st.rangeMsg = `Updated for the new elbow measurement: your sounds and takes stay exactly where they were on the map, and the range is the new default (right elbow ${DEFAULT_CAL.bend.lo}°–${DEFAULT_CAL.bend.hi}°). The poses that reach them changed, because the elbow is now measured correctly when your forearm points toward the camera. A copy of the map from before is kept in this browser.`;
   }
@@ -236,6 +243,8 @@ export function mount(root) {
   const drawBtn = h('button', { class: 'btn seg pm-draw-btn', onclick: () => setMode(st.mode === 'draw' ? 'play' : 'draw') }, '✏️ Draw + record');
   const undoTakeBtn = h('button', { class: 'btn pm-undo-take', onclick: () => undoTake() }, '↶ Undo last take');
   const clearBtn = h('button', { class: 'btn danger pm-clear-btn', onclick: () => clearTheMap() }, '🧹 Clear map');
+  const inputArmsBtn = h('button', { class: 'btn seg pm-input-arms', onclick: () => setInput('arms') }, '🧍 Arms move the marker');
+  const inputMouseBtn = h('button', { class: 'btn seg pm-input-mouse', onclick: () => setInput('mouse') }, '🖱 Mouse moves the marker');
   const mapHint = h('div', { class: 'pm-map-hint', 'aria-live': 'polite' });
   const cancelPlaceBtn = h('button', { class: 'btn small', onclick: () => cancelPlacement() }, 'Cancel placement');
 
@@ -289,6 +298,11 @@ export function mount(root) {
     rangeMsg,
     h('details', { class: 'pm-tune' }, h('summary', {}, 'Fine-tune the range'), tuneRows),
     h('p', { class: 'help pm-range-rule' }, 'Your sounds stay on their poses. Each placed sound is saved as the two angles of its pose (a clicked spot is saved as the pose that reaches it). When the range changes, the dots move on the map, but holding the same pose still plays exactly the same sound, so you never need to reposition anything. A sound whose pose is outside a narrowed range gets a dashed ring.'));
+  const sylList = h('div', { class: 'pm-syl-list', 'aria-live': 'polite' });
+  const sylCard = h('div', { class: 'pm-syl-box' },
+    h('div', { class: 'muted pm-sub' }, 'One-shot syllables (pa, ta, ka)'),
+    h('p', { class: 'help' }, 'A syllable on the map is a one-shot, not part of the blend: moving into its dashed ring plays it once, holding the pose stays quiet, and leaving the ring and coming back plays it again. ▶ Play again replays it on purpose. The vowels and fricatives keep blending underneath.'),
+    sylList);
   const soundCard = h('section', { class: 'card pm-sound' },
     h('h2', {}, 'What you hear'),
     h('div', { class: 'row gap wrap' }, soundBtn, h('label', { class: 'row gap' }, 'Volume', volume)),
@@ -305,6 +319,7 @@ export function mount(root) {
     noiseBox,
     h('div', { class: 'row gap wrap pm-sound-opts' }, h('label', { class: 'row gap' }, 'Distance influence', powerSel), h('label', { class: 'row gap' }, 'Vowel ↔ fricative', blendSel)),
     h('p', { class: 'help pm-blend-help' }, 'Morph: between a vowel and a fricative, both parts are shaped by ONE spectrum that glides from the vowel’s formants to the hiss’s shape, while the voiced share falls and the noise share rises; half-way you hear one breathy, buzzy sound. Layer: the vowel’s own harmonics and the fricative’s own hiss are mixed side by side, which can sound like two sounds at lower volume.'),
+    sylCard,
     clapCard);
   const libraryCard = h('section', { class: 'card pm-sounds' },
     h('h2', {}, 'Your recordings'),
@@ -322,6 +337,8 @@ export function mount(root) {
       h('div', { class: 'pm-col' }, cameraCard, rangeCard),
       h('div', { class: 'pm-col' },
         h('div', { class: 'pm-map-tools' }, h('div', { class: 'seg-group', role: 'group', 'aria-label': 'Add sounds' }, addBtn, drawBtn), undoTakeBtn, clearBtn),
+        h('div', { class: 'pm-map-tools pm-input-tools' }, h('div', { class: 'seg-group', role: 'group', 'aria-label': 'What moves the marker' }, inputArmsBtn, inputMouseBtn),
+          h('span', { class: 'help' }, 'Mouse: press or drag on the map to put the marker there, then compare with your arms at the same spot.')),
         h('div', { class: 'row gap wrap pm-hint-row' }, mapHint, cancelPlaceBtn),
         h('div', { class: 'pm-map-area' }, h('div', { class: 'pm-square-wrap' }, square, emptyNote), axisPanel),
         flowCard,
@@ -430,7 +447,7 @@ export function mount(root) {
     st.pending = null;
     flow = sound
       ? { soundId: sound.id, name: sound.name, step: 'place', result: null, msg: '', placeMsg: '', redo: !!sound.place }
-      : { soundId: null, name: nextName(), step: 'record', result: null, msg: '', placeMsg: '' };
+      : { soundId: null, name: nextName(), step: 'record', result: null, msg: '', placeMsg: '', kind: 'steady', label: 'pa' };
     if (sound) st.selectedId = sound.id;
     renderAll();
     flowCard.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
@@ -454,17 +471,23 @@ export function mount(root) {
     if (!flow) { mic.stop(); return; }
     if (!mic.listening) { flow.msg = mic.error ? `${mic.error.title}. ${mic.error.message}` : 'The microphone did not start.'; renderFlow(); return; }
     st.busy = true;
-    flow.msg = `Recording… keep one steady sound going for ${REC_SEC} s.`;
+    const syl = flow.kind === 'syllable';
+    const secs = syl ? SYL_REC_SEC : REC_SEC;
+    flow.msg = syl ? `Recording ${secs} s… say “${flow.label === 'other' ? 'your syllable' : flow.label}” ONCE now, with a clear vowel (“${flow.label === 'other' ? 'pa' : flow.label}aa”).` : `Recording… keep one steady sound going for ${REC_SEC} s.`;
     renderFlow();
-    const result = await recorder.start(mic, REC_SEC, { onProgress: (sec) => { if (flow) { flow.msg = `Recording… ${sec.toFixed(1)} / ${REC_SEC} s. Keep it steady.`; const el = flowCard.querySelector('.pm-add-msg'); if (el) el.textContent = flow.msg; } } });
+    const result = await recorder.start(mic, secs, { onProgress: (sec) => { if (flow) { flow.msg = syl ? `Recording… ${sec.toFixed(1)} / ${secs} s. Say it once.` : `Recording… ${sec.toFixed(1)} / ${REC_SEC} s. Keep it steady.`; const el = flowCard.querySelector('.pm-add-msg'); if (el) el.textContent = flow.msg; } } });
     mic.stop();
     st.busy = false;
     if (!flow) return;
     if (result.error) { flow.msg = `Recording failed: ${result.error}`; renderAll(); return; }
     const rec = { samples: result.samples, sampleRate: result.sampleRate };
-    const r = analyzeMySound(rec);
+    const r = syl ? syllableResult(rec, flow.label) : analyzeMySound(rec);
     flow.result = r;
     if (!r.ok) { flow.msg = ''; flow.step = 'record'; renderAll(); return; }
+    if (syl && /^Sound \d+$/.test(flow.name) && flow.label !== 'other') {
+      const names = new Set(project.sounds.map((a) => a.name));
+      for (let i = 1; ; i++) if (!names.has(`${flow.label} ${i}`)) { flow.name = `${flow.label} ${i}`; break; }
+    }
     const audioId = newId('rec');
     recs.set(audioId, rec);
     store.putRecording({ id: audioId, sampleRate: rec.sampleRate, samples: rec.samples, createdAt: new Date().toISOString() });
@@ -483,6 +506,106 @@ export function mount(root) {
     flow.msg = '';
     save();
     renderAll();
+  }
+
+  /** A syllable take as an analysis the library can save: { ok, analysis | reason, tip }. */
+  function syllableResult(rec, label, markers = {}) {
+    const r = analyzeSyllable(rec, markers);
+    if (!r.ok) return { ok: false, code: r.code, reason: r.reason, tip: r.tip };
+    return {
+      ok: true,
+      analysis: { kind: 'syllable', status: 'ok', f0: r.syllable.vowel.f0, amps: [], syllable: r.syllable, summary: { label, markers: r.markers, detected: r.detected, warnings: r.warnings || [], manual: Number.isFinite(markers.burstSec) || Number.isFinite(markers.onsetSec) } },
+    };
+  }
+
+  /** Plays samples once through the map's volume and gate (a one-shot on top of the continuous synth). */
+  function playOnce(samples, sampleRate, label, extra = {}) {
+    let ctx;
+    try { ctx = audio.ensure(); } catch { return false; }
+    const buf = ctx.createBuffer(1, samples.length, sampleRate);
+    buf.copyToChannel(samples, 0);
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    src.connect(audio.volume);
+    src.onended = () => { try { src.disconnect(); } catch { /* already */ } };
+    src.start();
+    st.oneShots.push({ label, at: performance.now(), sec: samples.length / sampleRate, rmsDb: 10 * Math.log10(samples.reduce((q, v) => q + v * v, 0) / samples.length + 1e-20), ...extra });
+    if (st.oneShots.length > 50) st.oneShots.shift();
+    return true;
+  }
+
+  function playSyllable(s, how = 'button') {
+    const syl = s.analysis.syllable;
+    const y = renderSyllable(syl, { sampleRate: audio.ctx ? audio.ctx.sampleRate : 48000 });
+    if (how !== 'trigger') { st.previewUntil = performance.now() + (y.samples.length / y.sampleRate) * 1000 + 150; audio.setGate(1, 0.01); st.gateWanted = 1; }
+    return playOnce(y.samples, y.sampleRate, `Synthesized: ${s.name}`, { soundId: s.id, how, marks: y.marks });
+  }
+
+  function compareSyllable(s) {
+    const rec = recs.get(s.audioId);
+    if (!rec) return;
+    stopSound();
+    playOriginal(s.audioId, 'Original');
+    const sec = rec.samples.length / rec.sampleRate;
+    setTimeout(() => { if (!st.soundOn) playSyllable(s, 'compare'); }, (sec + 0.4) * 1000);
+  }
+
+  /** Measures a syllable again with hand-placed markers ({} = the detected ones). */
+  function remeasureSyllable(s, markers) {
+    const rec = recs.get(s.audioId);
+    if (!rec) return;
+    const r = syllableResult(rec, (s.analysis.summary && s.analysis.summary.label) || 'other', markers);
+    if (!r.ok) { if (flow) flow.msg = `${r.reason} ${r.tip}`; renderFlow(); return; }
+    s.analysis = r.analysis;
+    save();
+    renderAll();
+  }
+
+  /** The take's waveform with the burst and vowel-onset markers; drag a marker to move it. */
+  function drawSyllableWave(cv, s) {
+    const rec = recs.get(s.audioId);
+    const ctx = cv.getContext('2d');
+    const W = cv.width; const H = cv.height;
+    ctx.fillStyle = '#0b0f14'; ctx.fillRect(0, 0, W, H);
+    if (!rec) { ctx.fillStyle = '#8b98a5'; ctx.font = '14px system-ui'; ctx.fillText('The recording is not stored in this browser.', 12, H / 2); return; }
+    const x = rec.samples; const dur = x.length / rec.sampleRate;
+    const sy = s.analysis.syllable;
+    // zoom: from 0.15 s before the burst (or onset) to 0.45 s after the onset
+    const t0 = Math.max(0, (sy.timing.burstSec ?? sy.timing.onsetSec) - 0.15);
+    const t1 = Math.min(dur, sy.timing.onsetSec + 0.45);
+    st.sylWave = { from: t0, to: t1 };
+    const fx = (t) => ((t - t0) / (t1 - t0)) * W;
+    let peak = 1e-6;
+    for (let i = Math.floor(t0 * rec.sampleRate); i < t1 * rec.sampleRate; i++) peak = Math.max(peak, Math.abs(x[i]));
+    ctx.strokeStyle = '#9aa7b6'; ctx.lineWidth = 1; ctx.beginPath();
+    for (let px = 0; px < W; px++) {
+      const a = Math.floor((t0 + (px / W) * (t1 - t0)) * rec.sampleRate); const b = Math.floor((t0 + ((px + 1) / W) * (t1 - t0)) * rec.sampleRate);
+      let lo = 0; let hi = 0;
+      for (let i = a; i < b; i++) { lo = Math.min(lo, x[i]); hi = Math.max(hi, x[i]); }
+      ctx.moveTo(px + 0.5, H / 2 - (hi / peak) * (H / 2 - 18)); ctx.lineTo(px + 0.5, H / 2 - (lo / peak) * (H / 2 - 18));
+    }
+    ctx.stroke();
+    const shade = (a, b, color) => { if (a == null || b == null) return; ctx.fillStyle = color; ctx.fillRect(fx(a), 0, Math.max(1, fx(b) - fx(a)), H); };
+    const bEnd = sy.burst ? sy.timing.burstSec + sy.burst.ms / 1000 : null;
+    shade(sy.timing.burstSec, bEnd, 'rgba(255,166,87,0.25)');
+    if (sy.breath) shade(bEnd, sy.timing.onsetSec, 'rgba(195,166,255,0.18)');
+    shade(sy.timing.onsetSec, sy.timing.onsetSec + sy.vowel.ms / 1000, 'rgba(126,231,135,0.10)');
+    const marker = (t, color, text) => { if (t == null) return; ctx.strokeStyle = color; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(fx(t), 0); ctx.lineTo(fx(t), H); ctx.stroke(); ctx.fillStyle = color; ctx.font = '700 13px system-ui'; ctx.textAlign = 'left'; ctx.fillText(text, Math.min(W - 110, fx(t) + 5), 14); };
+    marker(sy.timing.burstSec, '#ffa657', 'burst');
+    marker(sy.timing.onsetSec, '#7ee787', 'vowel onset');
+    ctx.fillStyle = '#8b98a5'; ctx.font = '11px system-ui'; ctx.textAlign = 'left';
+    ctx.fillText(`${(t0 * 1000).toFixed(0)} ms`, 4, H - 4); ctx.textAlign = 'right'; ctx.fillText(`${(t1 * 1000).toFixed(0)} ms`, W - 4, H - 4);
+    // dragging: the nearer marker follows the pointer; on release the take is measured again
+    cv.onpointerdown = (e) => {
+      const r = cv.getBoundingClientRect();
+      const tAt = (ev) => t0 + ((ev.clientX - r.left) / r.width) * (t1 - t0);
+      const t = tAt(e);
+      const which = sy.timing.burstSec != null && Math.abs(t - sy.timing.burstSec) < Math.abs(t - sy.timing.onsetSec) ? 'burstSec' : 'onsetSec';
+      const m = { burstSec: sy.timing.burstSec ?? undefined, onsetSec: sy.timing.onsetSec };
+      cv.setPointerCapture(e.pointerId);
+      cv.onpointermove = (ev) => { m[which] = tAt(ev); };
+      cv.onpointerup = (ev) => { cv.onpointermove = null; cv.onpointerup = null; m[which] = tAt(ev); if (m.burstSec != null && m.burstSec > m.onsetSec) m.burstSec = m.onsetSec - 0.005; remeasureSyllable(s, m); };
+    };
   }
 
   function useVowelMorph(optId) {
@@ -546,18 +669,19 @@ export function mount(root) {
     renderAll();
   }
 
-  function playOriginal(audioId, label) {
+  function playOriginal(audioId, label, scale = 1) {
     const rec = recs.get(audioId);
     if (!rec) return;
     stopSound();
     stopReplay();
     st.previewUntil = performance.now() + (rec.samples.length / rec.sampleRate) * 1000 + 100;
     audio.setGate(1, 0.01); st.gateWanted = 1;
-    audio.playOriginal(rec, { label });
+    audio.playOriginal(rec, { label, scale });
   }
 
   function playSynth(analysis, label) {
     if (!analysis) return;
+    if (analysis.kind === 'syllable') { const s = project.sounds.find((x) => x.analysis === analysis); if (s) { stopSound(); stopReplay(); playSyllable(s, 'button'); } return; }
     stopSound();
     stopReplay();
     st.previewUntil = performance.now() + 1600;
@@ -760,12 +884,72 @@ export function mount(root) {
     renderTakes();
   }
 
+  /** Arms (camera or practice sliders) or mouse move the marker. The sound and the blend are the same either way. */
+  function setInput(m) {
+    if (drawing) return;
+    st.input = m;
+    if (m === 'mouse') { st.mouseDot = { ...st.dot }; if (st.mode === 'draw') setMode('play'); }
+    st.mapMsg = m === 'mouse' ? 'Mouse mode: press or drag on the map to move the marker. The blend and the synthesizer are the same as with your arms.' : '';
+    renderAll();
+  }
+
   // ───────────── sound ─────────────
   /** Short description of an analysis for lists. */
   function soundLabel(an) {
-    if (an.kind === 'noise') return `noise, no pitch (fricative; strongest near ${strongestBand(an.noise.bands)})`;
+    if (an.kind === 'syllable') return `syllable, plays once: ${describeSyllable(an.syllable, strongestBand)}`;
+    if (an.kind === 'noise') return `noise, no pitch (fricative; strongest near ${strongestBand(an.noise.bands)}${Number.isFinite(an.noise.levelDb) ? `, level ${an.noise.levelDb.toFixed(0)} dBFS` : ''})`;
     if (an.kind === 'mixed') return `${fmtHz(an.f0)} + noise (pitched ${Math.round((an.voiced ?? 0.5) * 100)} %, noise ${Math.round((1 - (an.voiced ?? 0.5)) * 100)} %)`;
     return `${fmtHz(an.f0)} (pitched)`;
+  }
+
+  /** Original vs Synthesized level of a noise sound: the original plays at the same relative level as its synthesized noise. */
+  const noiseScale = (an) => (an && an.kind === 'noise' && an.noise ? noiseLevelGain(an.noise.levelDb) : 1);
+
+  /**
+   * What the synthesizer actually makes of a saved noise shape: white noise
+   * through the same FIR the page plays (firFromBands), measured with the same
+   * analysis as the recording. Cached per shape.
+   */
+  const synthShapeCache = new Map();
+  function synthesizedBands(bands, sampleRate = 48000) {
+    const key = bands.map((b) => b.toFixed(4)).join(',');
+    if (!synthShapeCache.has(key)) {
+      const y = convolve(whiteNoise(Math.round(0.8 * sampleRate), 7), firFromBands(bands, sampleRate)).subarray(2048);
+      synthShapeCache.set(key, noiseSpectrum(y, sampleRate).bands);
+    }
+    return synthShapeCache.get(key);
+  }
+
+  /**
+   * The estimated frequency shape (the saved filter) as a curve over a
+   * labelled frequency axis, dB re its strongest band, with the synthesized
+   * noise's measured shape dashed on top when given.
+   */
+  function drawShape(cv, bands, { synth = null, others = [] } = {}) {
+    const ctx = cv.getContext('2d');
+    if (!ctx) return;
+    const W = cv.width; const H = cv.height; const L = 40; const R = 8; const T = 8; const B = 20;
+    ctx.clearRect(0, 0, W, H);
+    ctx.fillStyle = '#0b0f14'; ctx.fillRect(0, 0, W, H);
+    const lo = Math.log(BAND_CENTERS[0]); const hi = Math.log(BAND_CENTERS[BAND_CENTERS.length - 1]);
+    const fx = (f) => L + ((W - L - R) * (Math.log(f) - lo)) / (hi - lo);
+    const fy = (db) => T + ((H - T - B) * -Math.max(-50, Math.min(0, db))) / 50;
+    ctx.font = '11px system-ui, sans-serif'; ctx.fillStyle = '#8b98a5'; ctx.strokeStyle = '#1f2933'; ctx.lineWidth = 1;
+    for (const d of [0, -10, -20, -30, -40, -50]) { ctx.beginPath(); ctx.moveTo(L, fy(d)); ctx.lineTo(W - R, fy(d)); ctx.stroke(); ctx.textAlign = 'right'; ctx.fillText(`${d} dB`, L - 4, fy(d) + 4); }
+    ctx.textAlign = 'center';
+    for (const f of [250, 500, 1000, 2000, 4000, 8000]) { ctx.beginPath(); ctx.moveTo(fx(f), T); ctx.lineTo(fx(f), H - B); ctx.stroke(); ctx.fillText(f >= 1000 ? `${f / 1000} kHz` : `${f} Hz`, fx(f), H - 5); }
+    const line = (b, color, width, dash = []) => {
+      ctx.strokeStyle = color; ctx.lineWidth = width; ctx.setLineDash(dash); ctx.beginPath();
+      b.forEach((a, i) => { const x = fx(BAND_CENTERS[i]); const y = fy(a > 0 ? 20 * Math.log10(a) : -60); if (i) ctx.lineTo(x, y); else ctx.moveTo(x, y); });
+      ctx.stroke(); ctx.setLineDash([]);
+    };
+    for (const o of others) line(o.bands, o.color, 1.5, [2, 4]);
+    line(bands, '#c3a6ff', 3);
+    if (synth) line(synth, '#7ee787', 2, [7, 5]);
+    const st0 = bandStats(bands);
+    ctx.fillStyle = '#e6edf3'; ctx.textAlign = 'center';
+    ctx.beginPath(); ctx.arc(fx(st0.peakHz), fy(0), 4, 0, 2 * Math.PI); ctx.fill();
+    ctx.fillText(`peak ${st0.peakHz >= 1000 ? `${(st0.peakHz / 1000).toFixed(1)} kHz` : `${st0.peakHz} Hz`}`, Math.min(W - 40, Math.max(L + 40, fx(st0.peakHz))), fy(0) + 16);
   }
 
   /** Bar graph of noise band levels (dB re the strongest band, −40 dB floor). */
@@ -799,7 +983,7 @@ export function mount(root) {
     recheck.clear();
     for (const sd of project.sounds) {
       const rec = sd.audioId && recs.get(sd.audioId);
-      if (!rec) continue;
+      if (!rec || sd.analysis.kind === 'syllable') continue;
       let r;
       try { r = analyzeMySound(rec); } catch { continue; }
       const was = sd.analysis.kind === 'noise' || sd.analysis.kind === 'mixed' ? sd.analysis.kind : 'pitched';
@@ -908,7 +1092,7 @@ export function mount(root) {
 
   function startSound() {
     const b = currentBlend();
-    if (!b.params) { f0Out.textContent = 'The map is empty: add a sound first.'; return; }
+    if (!b.params) { f0Out.textContent = placedSyllables().length ? 'Only one-shot syllables are on the map: they play when you move into their rings (or press ▶ Play again). Add a vowel or fricative for a continuous sound.' : 'The map is empty: add a sound first.'; return; }
     if (audio.playSynth(b.params, 'Motion Morph')) st.soundOn = true;
     st.previewUntil = 0;
     st.gateWanted = null;
@@ -945,7 +1129,8 @@ export function mount(root) {
     }
     let tracking;
     let lostText = '';
-    if (st.sim) tracking = true;
+    if (st.input === 'mouse') tracking = true;
+    else if (st.sim) tracking = true;
     else if (!tracker.running && !st.feeding) { tracking = false; lostText = 'Camera off.'; }
     else if (now - st.lastResultMs > STALE_MS) { tracking = false; lostText = 'No camera frames.'; }
     else {
@@ -962,6 +1147,8 @@ export function mount(root) {
       const q = positionAt(st.replay.path, Math.min(t, st.replay.total));
       if (q) st.dot = q;
       if (t >= st.replay.total) stopReplay();
+    } else if (st.input === 'mouse') {
+      if (st.mouseDot) st.dot = { ...st.mouseDot };
     } else if (tracking) {
       st.dot = anglesToPoint(st.angles, project.cal);
       st.trail.push({ ...st.dot });
@@ -975,9 +1162,46 @@ export function mount(root) {
       try { audio.ensure(); playDrum(audio.ctx, audio.volume, 'clap'); } catch { /* no audio */ }
       st.lastClapAt = now;
     }
+    updateSyllableTriggers(tracking, now);
     if (st.ghosts.length && now > st.ghostUntil) { st.ghosts = []; renderGhosts(); }
     draw(b, now);
     if (st.sim) drawPreview();
+  }
+
+  /** Placed syllables as one-shots: entering the ring fires once; holding stays quiet; leave past the buffer to re-arm. */
+  function placedSyllables() {
+    return placedSounds(project.sounds, project.cal).filter((a) => a.analysis && a.analysis.kind === 'syllable' && a.analysis.syllable);
+  }
+  function updateSyllableTriggers(tracking, now) {
+    const live = new Set();
+    const active = (tracking || !!st.replay) && !st.busy && st.mode !== 'place' && st.mode !== 'draw' && !drawing && !flow;
+    for (const a of placedSyllables()) {
+      live.add(a.id);
+      let t = sylTriggers.get(a.id);
+      const region = { x: a.pos.x, y: a.pos.y, r: SYL_RING };
+      if (!t) { t = new RegionTrigger({ buffer: 0.04 }); t.prime(st.dot, region); sylTriggers.set(a.id, t); }
+      if (!active) { t.prime(st.dot, region); continue; }
+      if (t.update(st.dot, region, now)) playSyllable(a.src, 'trigger');
+    }
+    for (const id of [...sylTriggers.keys()]) if (!live.has(id)) sylTriggers.delete(id);
+    if (st.tick % 5 === 0) renderSyllableList(now);
+  }
+  function renderSyllableList(now = performance.now()) {
+    const list = placedSyllables();
+    sylCard.hidden = !list.length;
+    if (!list.length) { sylList.replaceChildren(); return; }
+    sylList.replaceChildren(...list.map((a) => {
+      const t = sylTriggers.get(a.id);
+      const last = [...st.oneShots].reverse().find((o) => o.soundId === a.id);
+      const fresh = last && now - last.at < 600;
+      const n = st.oneShots.filter((o) => o.soundId === a.id && o.how === 'trigger').length;
+      const state = fresh ? `▶ playing ${a.name}` : t && t.inside ? 'Holding inside: quiet until you leave the ring.' : n ? `Played ${n}× by pose. Ready.` : 'Ready: move into its ring.';
+      return h('div', { class: `pm-syl-row${fresh ? ' hit' : ''}`, 'data-id': a.id },
+        h('span', { class: 'pm-swatch', style: { background: colorOf(a.src) } }),
+        h('b', {}, a.name), ' ',
+        h('span', { class: 'muted pm-syl-state' }, state), ' ',
+        h('button', { class: 'btn small pm-syl-again', onclick: () => playSyllable(a.src, 'again') }, '▶ Play again'));
+    }));
   }
 
   // ───────────── drawing ─────────────
@@ -1050,6 +1274,9 @@ export function mount(root) {
   }
 
   function renderMapHint() {
+    inputArmsBtn.setAttribute('aria-pressed', st.input === 'arms' ? 'true' : 'false');
+    inputMouseBtn.setAttribute('aria-pressed', st.input === 'mouse' ? 'true' : 'false');
+    square.classList.toggle('mouse-input', st.input === 'mouse');
     addBtn.setAttribute('aria-pressed', flow ? 'true' : 'false');
     drawBtn.setAttribute('aria-pressed', st.mode === 'draw' ? 'true' : 'false');
     square.classList.toggle('placing', st.mode === 'place');
@@ -1119,6 +1346,15 @@ export function mount(root) {
       const c = toSvg(a.pos);
       const outside = !poseInRange(a.angles, project.cal);
       const sel = a.id === st.selectedId;
+      if (a.analysis && a.analysis.kind === 'syllable') {
+        const r = SYL_RING * 1000;
+        gAnchors.append(svg('g', { class: `pm-anchor mine pm-syl-anchor${outside ? ' outside' : ''}${sel ? ' selected' : ''}`, 'data-id': a.id, transform: `translate(${c.x} ${c.y})` },
+          svg('circle', { class: 'pm-syl-ring', r, style: `stroke:${colorOf(a.src)}` }),
+          sel ? svg('circle', { class: 'pm-sel-ring', r: 36 }) : null,
+          svg('rect', { x: -17, y: -17, width: 34, height: 34, transform: 'rotate(45)', fill: colorOf(a.src) }),
+          svg('text', { y: -26, 'text-anchor': 'middle' }, `⚡ ${a.name}`)));
+        continue;
+      }
       gAnchors.append(svg('g', { class: `pm-anchor mine${outside ? ' outside' : ''}${sel ? ' selected' : ''}`, 'data-id': a.id, transform: `translate(${c.x} ${c.y})` },
         sel ? svg('circle', { class: 'pm-sel-ring', r: 36 }) : null,
         outside ? svg('circle', { class: 'pm-out-ring', r: 32 }) : null,
@@ -1134,6 +1370,7 @@ export function mount(root) {
     renderTakes();
     renderRange();
     renderMapHint();
+    renderSyllableList();
   }
 
   function renderLibrary() {
@@ -1142,7 +1379,7 @@ export function mount(root) {
       h('b', {}, s.name),
       h('span', { class: 'muted pm-row-info' }, `${soundLabel(s.analysis)} · ${s.place ? `on the map: ${describePose(s.place.angles)}${poseInRange(s.place.angles, project.cal) ? '' : ' · outside range'}` : 'not on the map'}${s.source === 'vowel-morph' ? ' · from Vowel Morph' : ''}`),
       h('span', { class: 'row gap wrap pm-row-btns' },
-        recs.get(s.audioId) ? h('button', { class: 'btn small', onclick: () => playOriginal(s.audioId, `Original: ${s.name}`) }, '▶ Original') : null,
+        recs.get(s.audioId) ? h('button', { class: 'btn small', onclick: () => playOriginal(s.audioId, `Original: ${s.name}`, noiseScale(s.analysis)) }, '▶ Original') : null,
         h('button', { class: 'btn small', onclick: () => playSynth(s.analysis, `Synthesized: ${s.name}`) }, '▶ Synthesized'),
         h('button', { class: 'btn small pm-place', onclick: () => openFlow(s) }, s.place ? '↻ Redo position' : '📍 Place on map'),
         s.place ? h('button', { class: 'btn small pm-unplace', onclick: () => removeFromMap(s) }, 'Remove from map') : null,
@@ -1156,7 +1393,7 @@ export function mount(root) {
     if (!project.takes.length) { libTakesEl.replaceChildren(h('p', { class: 'help' }, `No drawn takes yet. Press ✏️ Draw + record, hold the mouse down on the map and draw while you change your voice. Every ${HOP_SEC} s, ${WINDOW_SEC} s of audio is analyzed and placed where your mouse was at that moment.`)); return; }
     const latest = undoLastTake(project.takes).removed;
     libTakesEl.replaceChildren(
-      h('p', { class: 'help' }, `The dots of a take are synthesized sounds reconstructed from your recording, not the recording itself: a filled dot is pitched (pitch + harmonics of a 0.2 s snippet), a hollow ring is noise only (a fricative such as “shh”, its noise spectrum), a half-filled dot has both. Undo removes only the most recent take (${latest.name}).`),
+      h('p', { class: 'help' }, `The dots of a take are synthesized sounds reconstructed from your recording, not the recording itself: a filled dot is pitched (pitch + harmonics of a 0.2 s snippet), a hollow ring is noise only (a fricative such as “shh”, its noise spectrum), a half-filled dot has both. Undo removes only the most recent take (${latest.name}). “Preview along the line” puts the marker ON the line, so you hear the line itself; to hear it blend with a vowel, move between the vowel’s dot and the line (with your arms, or with 🖱 Mouse).`),
       ...project.takes.map((t) => h('div', { class: 'pm-row pm-take-row', 'data-take-id': t.id },
         h('span', { class: 'pm-swatch', style: { background: takeColor(t.id) } }),
         h('b', {}, t.name),
@@ -1198,12 +1435,46 @@ export function mount(root) {
       const r = f.result;
       const vm = vowelMorphOptions();
       const vmSel = vm.length ? h('select', { class: 'pm-vm-sel', 'aria-label': 'Use a vowel from Vowel Morph' }, vm.map((o) => h('option', { value: o.id }, o.label))) : null;
+      const syl = f.kind === 'syllable';
+      const kindBtn = (k, text) => h('button', { class: `btn seg pm-kind-${k}`, 'aria-pressed': f.kind === k ? 'true' : 'false', 'data-busy': '1', onclick: () => { f.kind = k; f.result = null; renderFlow(); } }, text);
+      const labelSel = h('select', { class: 'pm-syl-label', 'aria-label': 'Which syllable', onchange: () => { f.label = labelSel.value; } }, SYLLABLES.map((o) => h('option', { value: o.id, selected: f.label === o.id || null }, o.text)));
       body = [
-        h('p', {}, `Name it, press Record, and make one steady pitched sound for ${REC_SEC} s near the laptop: a sung vowel (“ah”, “ee”, “oo”), a hum (“mmm”) or another sustained note.`),
-        h('div', { class: 'row gap wrap' }, h('label', { class: 'row gap' }, 'Name', name), h('button', { class: 'btn primary pm-rec', 'data-busy': '1', onclick: () => recordForFlow() }, r && !r.ok ? '↻ Try again' : `● Record ${REC_SEC} s`)),
+        h('div', { class: 'seg-group pm-kind', role: 'group', 'aria-label': 'What kind of sound' }, kindBtn('steady', '〰 Steady sound (vowel, hum, shh, sss, fff)'), kindBtn('syllable', '⚡ Syllable (pa, ka, ta)')),
+        syl ? h('p', {}, `Pick the syllable, press Record, wait for “Recording”, then say it ONCE with a clear, held vowel (“paaa”) within ${SYL_REC_SEC} s. The app finds the burst (the click as your lips or tongue let go), any breathy part after it, and the start of the voiced “ah”, and keeps their timing.`)
+          : h('p', {}, `Name it, press Record, and make one steady sound for ${REC_SEC} s near the laptop: a sung vowel (“ah”, “ee”, “oo”), a hum (“mmm”), or a steady whispered fricative (“shh”, “sss”, “fff”, a hand’s width from the microphone). A fricative needs no pitch: the app keeps its frequency shape as a filter for noise.`),
+        h('div', { class: 'row gap wrap' }, syl ? h('label', { class: 'row gap' }, 'Syllable', labelSel) : null, h('label', { class: 'row gap' }, 'Name', name), h('button', { class: 'btn primary pm-rec', 'data-busy': '1', onclick: () => recordForFlow() }, r && !r.ok ? '↻ Try again' : `● Record ${syl ? SYL_REC_SEC : REC_SEC} s`)),
         h('div', { class: 'pm-add-msg', 'aria-live': 'polite' }, f.msg),
         r && !r.ok ? h('div', { class: 'pm-fail', role: 'alert' }, h('b', {}, 'This recording couldn’t be analyzed. '), `${r.reason} ${r.tip} Nothing was saved. Press “Try again” to record again.`) : null,
         vmSel ? h('div', { class: 'row gap wrap pm-vm-row' }, 'or use a vowel you recorded in Vowel Morph:', vmSel, h('button', { class: 'btn small', 'data-busy': '1', onclick: () => useVowelMorph(vmSel.value) }, 'Use it')) : null,
+      ];
+    } else if (f.step === 'listen' && s && s.analysis.kind === 'syllable') {
+      const an = s.analysis;
+      const sy = an.syllable;
+      const sm = an.summary || {};
+      body = [
+        h('p', {}, 'Compare your take with the syllable rebuilt from the measurements. The waveform shows where the app put the burst (orange) and the start of the voiced vowel (green); drag a marker if it is off, and everything is measured again.'),
+        h('div', { class: 'row gap wrap' },
+          h('button', { class: 'btn pm-orig', disabled: !recs.get(s.audioId), onclick: () => playOriginal(s.audioId, 'Original') }, '▶ Original'),
+          h('button', { class: 'btn pm-synth', onclick: () => { stopSound(); playSyllable(s, 'button'); } }, '▶ Synthesized'),
+          h('button', { class: 'btn pm-compare', disabled: !recs.get(s.audioId), onclick: () => compareSyllable(s) }, '⇄ Original → Synthesized')),
+        h('canvas', { class: 'pm-syl-wave', width: 900, height: 170, 'aria-label': 'Waveform of your syllable with the burst and vowel-onset markers (drag to adjust)' }),
+        h('div', { class: 'row gap wrap pm-syl-marker-row' },
+          h('span', { class: 'muted' }, `Burst ${sy.timing.burstSec != null ? `${(sy.timing.burstSec * 1000).toFixed(0)} ms` : 'not found'} · vowel onset ${(sy.timing.onsetSec * 1000).toFixed(0)} ms${sm.manual ? ' (markers moved by you)' : ' (detected)'}`),
+          sm.manual ? h('button', { class: 'btn small pm-syl-reset', onclick: () => remeasureSyllable(s, {}) }, '↺ Back to the detected markers') : null),
+        h('div', { class: 'pm-heard' },
+          h('div', {}, h('b', {}, 'What the app measured: '), describeSyllable(sy, strongestBand), '.'),
+          h('ul', { class: 'pm-syl-parts' },
+            h('li', {}, h('b', { style: { color: '#ffa657' } }, 'Burst: '), sy.burst ? `${sy.burst.ms.toFixed(0)} ms long, ${sy.burst.levelDb.toFixed(1)} dB re the vowel, frequency shape below (the filter for its noise).` : 'none found: only the vowel will be rebuilt.'),
+            h('li', {}, h('b', { style: { color: '#c3a6ff' } }, 'Breathy interval: '), sy.breath ? `${sy.breath.ms.toFixed(0)} ms of breath noise between the burst and the voicing, ${sy.breath.levelDb.toFixed(1)} dB re the vowel.` : 'none (the voicing starts right after the burst).'),
+            h('li', {}, h('b', { style: { color: '#7ee787' } }, 'Vowel: '), `${fmtHz(sy.vowel.f0)} (${noteName(sy.vowel.f0)}) with 48 harmonic strengths, rising over ${sy.vowel.riseMs.toFixed(0)} ms, ${sy.vowel.ms.toFixed(0)} ms long.`),
+            h('li', {}, h('b', {}, 'Timing: '), sy.timing.votMs != null ? `the voice starts ${sy.timing.votMs.toFixed(0)} ms after the burst (voice onset time).` : 'no burst, so no voice onset time.')),
+          ...(sm.warnings || []).map((w) => h('p', { class: 'pm-flag' }, `⚠ ${w}`)),
+          sy.burst ? h('canvas', { class: 'pm-noise pm-syl-burst', width: 640, height: 150, 'aria-label': 'Frequency shape of the burst' }) : null,
+          sy.burst ? h('div', { class: 'muted' }, 'Burst shape (purple) and, dashed, your other syllables’ bursts. “pa”, “ta” and “ka” usually differ most here: lips give a weak, low burst, the tongue tip a high one, the back of the tongue a compact one in the middle.') : null,
+          h('div', {}, h('b', {}, 'What it will synthesize: '), 'a short noise burst through the burst’s filter, then breath noise through the breath’s filter for the measured time, then the vowel from its pitch and harmonics. On the map it plays ONCE when the marker enters its ring, and again only after you leave the ring and come back, or press “Play again”.')),
+        h('div', { class: 'row gap wrap' },
+          h('button', { class: 'btn primary pm-to-place', 'data-busy': '1', onclick: () => { f.step = 'place'; renderAll(); } }, 'Sounds right → choose where it goes'),
+          h('button', { class: 'btn pm-rerecord', 'data-busy': '1', onclick: () => { f.step = 'record'; f.kind = 'syllable'; f.result = null; renderAll(); } }, '↻ Record again')),
       ];
     } else if (f.step === 'listen' && s) {
       const an = s.analysis;
@@ -1211,12 +1482,15 @@ export function mount(root) {
       body = [
         h('p', {}, 'Listen back: your recording, then the synthesized version the map will play.'),
         h('div', { class: 'row gap wrap' },
-          h('button', { class: 'btn pm-orig', disabled: !recs.get(s.audioId), onclick: () => playOriginal(s.audioId, 'Original') }, '▶ Original recording'),
+          h('button', { class: 'btn pm-orig', disabled: !recs.get(s.audioId), onclick: () => playOriginal(s.audioId, 'Original', noiseScale(an)) }, '▶ Original recording'),
           h('button', { class: 'btn pm-synth', onclick: () => playSynth(an, 'Synthesized') }, '▶ Synthesized version')),
         an.kind === 'noise' ? h('div', { class: 'pm-heard' },
-          h('div', {}, h('b', {}, 'What the app measured: '), `no pitch: this is an unvoiced fricative-like noise. ${sm ? `Only ${sm.framesPeriodic} of ${sm.framesTotal} short frames had a pitch, ${Math.round((sm.highShare || 0) * 100)} % of the energy is above 2 kHz, centred near ${sm.centroidHz} Hz, strongest band ${sm.strongestBand}.` : ''}`),
-          h('div', {}, h('b', {}, 'What it will synthesize where you place it: '), 'white noise shaped by 24 band filters to the spectrum below (no fundamental frequency, no harmonics). Near a vowel the map mixes this noise part with the vowel’s harmonics in one synthesized sound. Only the overall spectrum shape is kept: the hiss sounds similar but not identical to your recording, and its loudness is matched to the other sounds.'),
-          h('canvas', { class: 'pm-noise pm-draft-noise', width: 640, height: 110, 'aria-label': 'Noise spectrum of your sound' })) : h('div', { class: 'pm-heard' },
+          h('div', {}, h('b', {}, 'What the app measured: '), `no pitch: this is an unvoiced fricative-like noise. ${sm ? `Only ${sm.framesPeriodic} of ${sm.framesTotal} short frames had a pitch. Its ${sm.steady ? 'steadiest' : 'middle'} part, ${sm.sectionSec[0]}–${sm.sectionSec[1]} s, was averaged over many short windows: ${Math.round((sm.highShare || 0) * 100)} % of the energy is above 2 kHz, centred near ${sm.centroidHz} Hz, strongest band ${sm.strongestBand}.` : ''}`),
+          h('div', {}, h('b', {}, 'Saved with the sound: '), `its frequency shape (the purple curve: 24 band levels from 200 Hz to 12 kHz, the filter), and separately its level, ${Number.isFinite(an.noise.levelDb) ? `${an.noise.levelDb.toFixed(1)} dBFS, which plays ${(20 * Math.log10(noiseScale(an))).toFixed(1)} dB re a vowel (a fricative recorded at ${NOISE_REF_DB} dBFS plays as loud as a vowel)` : 'not saved for this older sound, so it plays as loud as a vowel'}${an.noise.contour ? ', and its level over time' : ''}.`),
+          h('div', {}, h('b', {}, 'What it will synthesize where you place it: '), 'white noise through a filter with exactly that shape (no fundamental frequency, no harmonics). The dashed green curve is measured from that synthesized noise. Near a vowel the map mixes this noise part with the vowel’s harmonics in one synthesized sound. Only the overall shape is kept, so the hiss sounds similar but not identical to your recording.'),
+          h('canvas', { class: 'pm-noise pm-draft-shape', width: 640, height: 170, 'aria-label': 'Estimated frequency shape of your sound (purple) and of the synthesized noise (dashed green)' }),
+          h('div', { class: 'muted pm-shape-legend' }, h('span', { style: { color: '#c3a6ff' } }, '━ estimated shape (saved filter)'), '   ', h('span', { style: { color: '#7ee787' } }, '╍ synthesized noise, measured'), '   ', h('span', { style: { color: '#ffb74d' } }, '┈ your other fricatives')),
+          h('div', { class: 'muted pm-shape-err' })) : h('div', { class: 'pm-heard' },
           h('div', {}, h('b', {}, 'What the app measured: '), sm ? `a fundamental (pitch) of ${fmtHz(an.f0)} (${noteName(an.f0)}) on the steady part ${sm.sectionSec[0]}–${sm.sectionSec[1]} s; ${sm.framesPeriodic} of ${sm.framesTotal} short frames had a clear pitch${sm.spreadCents != null ? `, within ${sm.spreadCents} cents` : ''}; ${sm.harmonicsKept} harmonics stood out above the noise. ${warningText(sm.warnings)}` : `a fundamental of ${fmtHz(an.f0)} (${noteName(an.f0)}), analyzed in Vowel Morph.`),
           h('div', {}, h('b', {}, 'What it will synthesize where you place it: '), `one steady tone at ${fmtHz(an.f0)} made of 48 sine waves (1×, 2×, 3×… that pitch) with the strengths below${an.kind === 'mixed' ? `, plus a noise part: there was strong noise between the harmonics (${Math.round((1 - an.voiced) * 100)} % of the energy, like a “zzz”), so it is kept as filtered noise with the spectrum below. Both parts play together in one sound` : ''}. That is all the app keeps from the sound; the recording itself is not played on the map.`),
           h('canvas', { class: 'pm-harm pm-draft-harm', 'aria-label': 'Harmonic strengths of your sound' }),
@@ -1265,6 +1539,19 @@ export function mount(root) {
     if (cv && s) new HarmonicBars(cv).set({ amps: s.analysis.amps });
     const nv = flowCard.querySelector('.pm-draft-noise');
     if (nv && s && s.analysis.noise) drawBands(nv, s.analysis.noise.bands);
+    const wv = flowCard.querySelector('.pm-syl-wave');
+    if (wv && s) drawSyllableWave(wv, s);
+    const bv = flowCard.querySelector('.pm-syl-burst');
+    if (bv && s && s.analysis.syllable.burst) drawShape(bv, s.analysis.syllable.burst.bands, { others: project.sounds.filter((o) => o !== s && o.analysis.kind === 'syllable' && o.analysis.syllable.burst).map((o) => ({ bands: o.analysis.syllable.burst.bands, color: '#ffb74d' })) });
+    const sv = flowCard.querySelector('.pm-draft-shape');
+    if (sv && s && s.analysis.noise) {
+      const syn = synthesizedBands(s.analysis.noise.bands);
+      const others = project.sounds.filter((o) => o !== s && o.analysis && o.analysis.kind === 'noise' && o.analysis.noise).map((o) => ({ bands: o.analysis.noise.bands, color: '#ffb74d' }));
+      drawShape(sv, s.analysis.noise.bands, { synth: syn, others });
+      const errEl = flowCard.querySelector('.pm-shape-err');
+      if (errEl) errEl.textContent = `The synthesized noise follows the saved shape within ${bandDistanceDb(s.analysis.noise.bands, syn).toFixed(1)} dB (RMS over the 24 bands, ignoring overall level).${others.length ? ` Your other fricatives are dotted, for comparison.` : ''}`;
+      st.lastShapeCheck = { soundId: s.id, errDb: bandDistanceDb(s.analysis.noise.bands, syn), synth: syn };
+    }
     renderButtons();
   }
 
@@ -1294,7 +1581,7 @@ export function mount(root) {
       : rw.depthShare > 0.25 ? `Forearm points toward the camera: ${deg(rw.imageBend)} in the picture, ${deg(rw.bend)} with the depth correction.` : `Measured in the picture (${deg(rw.bend)}).`;
     if (bendNote.textContent !== bn) bendNote.textContent = bn;
     const weak = st.tracking && !st.sim && rw && rw.weak && rw.weak.length ? ` Unreliable: ${rw.weak.join(', ')} hard to see, so the reading may jump.` : '';
-    trackOut.textContent = st.replay ? 'Previewing a take along its line (camera ignored until it ends)' : st.tracking ? (st.sim ? 'Tracking: practice sliders' : 'Tracking both arms') + weak : `${st.lostText} The marker stays where it was and the sound fades until tracking returns.`;
+    trackOut.textContent = st.replay ? 'Previewing a take along its line (camera ignored until it ends)' : st.input === 'mouse' ? 'Mouse moves the marker (camera ignored). Switch back to “Arms” to use your pose.' : st.tracking ? (st.sim ? 'Tracking: practice sliders' : 'Tracking both arms') + weak : `${st.lostText} The marker stays where it was and the sound fades until tracking returns.`;
     trackOut.className = `pm-track ${(st.tracking && !weak) || st.replay ? 'ok' : 'bad'}`;
     const tgtText = sel && sel.place ? `Target for “${sel.name}” (◆): right elbow bend ${deg(sel.place.angles.bend)}, left arm lift ${deg(sel.place.angles.lift)}.` : '';
     if (targetOut.textContent !== tgtText) targetOut.textContent = tgtText;
@@ -1345,18 +1632,19 @@ export function mount(root) {
           h('span', {}, `${pct(share)} · gain ${gain.toFixed(2)}${gain >= 0.01 ? ` (${(20 * Math.log10(gain)).toFixed(1)} dB)` : ' (off)'}`));
         const out = st.soundOn ? audio.measureOutput() : null;
         st.lastOutput = out;
-        levelsOut.replaceChildren(
+        levelsOut.replaceChildren(...[
           h('div', { class: 'muted pm-sub' }, 'Resulting levels in the synthesizer'),
           lv('Pitched (harmonic) part', pitchedShare, gains.harm, 'harm'),
-          lv('Noise part', p.noise || 0, gains.noise, 'noise'),
-          out && out.rmsDb > -70 ? h('div', { class: 'muted pm-measured' }, `Measured at the output just now: ${pct(out.tonalShare)} of the energy sits on the harmonics of f0, ${pct(1 - out.tonalShare)} is noise between them (level ${out.rmsDb.toFixed(0)} dBFS).${out.tonalShare > 0.05 && out.tonalShare < 0.95 && Number.isFinite(out.tonalCentreHz) && Number.isFinite(out.noiseCentreHz) ? ` The voiced part is centred near ${fmtHz(out.tonalCentreHz)}, the noise part near ${fmtHz(out.noiseCentreHz)}.` : ''}`) : null);
+          lv('Noise part', p.noise || 0, gains.noise * (p.bands ? noiseLevelGain(p.noiseDb) : 1), 'noise'),
+          hasNoise ? h('div', { class: 'muted pm-noise-level' }, `Noise level: ${Number.isFinite(p.noiseDb) ? `${p.noiseDb.toFixed(1)} dBFS (your fricatives’ recorded levels, averaged by their noise shares) → ${(20 * Math.log10(noiseLevelGain(p.noiseDb))).toFixed(1)} dB re a vowel` : 'not saved for these sounds, so as loud as a vowel'}. Noise shape: strongest near ${strongestBand(p.bands)}.`) : null,
+          out && out.rmsDb > -70 ? h('div', { class: 'muted pm-measured' }, `Measured at the output just now: ${pct(out.tonalShare)} of the energy sits on the harmonics of f0, ${pct(1 - out.tonalShare)} is noise between them (level ${out.rmsDb.toFixed(0)} dBFS).${out.tonalShare > 0.05 && out.tonalShare < 0.95 && Number.isFinite(out.tonalCentreHz) && Number.isFinite(out.noiseCentreHz) ? ` The voiced part is centred near ${fmtHz(out.tonalCentreHz)}, the noise part near ${fmtHz(out.noiseCentreHz)}.` : ''}`) : null].filter(Boolean));
         harmBars.set(hasPitch ? { amps: p.amps } : { amps: null, empty: 'No pitched part here' });
         noiseBox.hidden = !hasNoise;
         if (p.bands) drawBands(noiseCanvas, p.bands);
       }
     } else if (st.tick % 4 === 0) {
       st.groups = [];
-      f0Out.textContent = 'Nothing to hear yet: the map is empty.';
+      f0Out.textContent = placedSyllables().length ? 'No continuous sound here: only one-shot syllables are on the map.' : 'Nothing to hear yet: the map is empty.';
       weightsOut.replaceChildren(h('p', { class: 'help' }, 'Add a sound to the map to see each sound’s share here.'));
       harmBars.set({ amps: null, empty: 'No sounds on the map yet' });
       mixOut.textContent = '';
@@ -1395,12 +1683,13 @@ export function mount(root) {
     const p = pointFromEvent(e);
     if (st.mode === 'draw') { if (!drawing) startDrawing(e, p); return; }
     if (st.mode === 'place') { placeSound(pointToAngles(p, project.cal), 'click'); return; }
+    if (st.input === 'mouse') { st.mouseDown = true; st.mouseDot = { x: p.x, y: p.y }; square.setPointerCapture(e.pointerId); }
     const hit = hitSound(p);
     st.selectedId = hit ? hit.id : null;
     renderMap();
   });
-  square.addEventListener('pointermove', (e) => { if (drawing) addPathPoints(e); });
-  square.addEventListener('pointerup', (e) => { if (drawing && e.pointerId === drawing.pointerId) finishDrawing(e); });
+  square.addEventListener('pointermove', (e) => { if (drawing) addPathPoints(e); else if (st.input === 'mouse' && st.mouseDown) { const p = pointFromEvent(e); st.mouseDot = { x: p.x, y: p.y }; } });
+  square.addEventListener('pointerup', (e) => { st.mouseDown = false; if (drawing && e.pointerId === drawing.pointerId) finishDrawing(e); });
   square.addEventListener('pointercancel', (e) => { if (drawing && e.pointerId === drawing.pointerId) finishDrawing(e); });
   const onKey = (e) => { if (e.key === 'Escape' && (st.mode === 'place' || st.pending)) cancelPlacement(); };
   window.addEventListener('keydown', onKey);
@@ -1428,13 +1717,16 @@ export function mount(root) {
       shown: { f0: f0Out.textContent, axis: AXES.map((ax) => `${axisUi[ax.key].angle.textContent} ${axisUi[ax.key].coord.textContent}`) },
       audio: audio.debug(), claps: drumCounters.clap, busy: st.busy, countdown: st.countdown,
       camera: st.camera, cameraMsg: st.cameraMsg, fps: tracker.fps,
-      mode: st.mode, micListening: mic.listening, drawing: !!drawing, drawStatus: st.drawStatus, mapMsg: st.mapMsg, selectedId: st.selectedId, replay: !!st.replay,
+      mode: st.mode, input: st.input, lastShapeCheck: st.lastShapeCheck || null, micListening: mic.listening, drawing: !!drawing, drawStatus: st.drawStatus, mapMsg: st.mapMsg, selectedId: st.selectedId, replay: !!st.replay,
       flow: flow && { step: flow.step, soundId: flow.soundId, name: flow.name, ok: flow.result ? flow.result.ok : null, code: flow.result ? flow.result.code : null, msg: flow.msg, placeMsg: flow.placeMsg },
       pending: st.pending && { ...st.pending.angles }, empty: mapEmpty(), emptyShown: !emptyNote.hidden,
       foreRatio: st.foreRatio.value, held: st.held, weak: st.raw && st.raw.weak ? [...st.raw.weak] : [], imageBend: st.raw ? st.raw.imageBend : null, depthShare: st.raw ? st.raw.depthShare : null,
       shownMix: mixOut.textContent, shownTrack: trackOut.textContent, shownBendNote: bendNote.textContent, noiseShown: !noiseBox.hidden,
       recheck: [...recheck.entries()].map(([id, v]) => ({ id, ...v })), migratedFrom: project.migratedFrom || null,
       rangeMsg: st.rangeMsg, ghosts: st.ghosts.length,
+      sylWave: st.sylWave || null,
+      oneShots: st.oneShots.map((o) => ({ label: o.label, soundId: o.soundId || null, how: o.how || null, at: o.at, sec: o.sec, rmsDb: o.rmsDb, marks: o.marks || null })),
+      sylTriggers: [...sylTriggers].map(([id, t]) => ({ id, inside: t.inside, count: t.count })),
       onMap: placedSounds(project.sounds, project.cal).map((a) => ({ id: a.id, name: a.name, pos: a.pos, outside: !poseInRange(a.angles, project.cal) })),
       project: JSON.parse(JSON.stringify(project)), tourOpen: tour.open, tourStep: tour.i,
     }),

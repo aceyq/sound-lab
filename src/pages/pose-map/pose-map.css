@@ -175,3 +175,14 @@
 @media (max-width: 520px) { .pm-level { grid-template-columns: 1fr; } .pm-wtable th:nth-child(5), .pm-wtable td:nth-child(5) { display: none; } }
 .pm-sound-opts label { flex-wrap: wrap; max-width: 100%; min-width: 0; }
 .pm-sound-opts select { max-width: 100%; min-width: 0; }
+
+/* fricative shape, syllables (pa/ta/ka) */
+.pm-draft-shape, .pm-syl-wave, .pm-syl-burst { width: 100%; max-width: 640px; height: 180px; display: block; background: #0b0f14; border-radius: 8px; margin: 6px 0; }
+.pm-syl-wave { height: 200px; cursor: ew-resize; touch-action: none; }
+.pm-syl-box { margin: 10px 0; }
+.pm-syl-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 4px 6px; border-radius: 6px; }
+.pm-syl-row.hit { background: rgba(255, 183, 77, 0.18); }
+.pm-syl-anchor text { font-weight: 600; }
+
+.pm-anchor .pm-syl-ring { fill: none; stroke-width: 3; stroke-dasharray: 10 8; opacity: 0.8; }
+.pm-syl-anchor text { font-size: 24px; }
