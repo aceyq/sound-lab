@@ -8,9 +8,20 @@
 
 I built every app this quarter with Claude (Anthropic), mostly through Claude Code running on my Mac. For each assignment, I started from Professor Minces's instructions and wrote a detailed prompt. It said what the app should do, how the controls should behave, what to explain to the user, and how to check that it worked. Claude wrote the code, tests and update guides. I tried the results, then sent feedback and follow-up prompts to steer the revisions. I did not edit the code by hand.
 
-ChatGPT helped me word some of my later prompts. I did not use ChatGPT to draft the Oct 5–6 Harmonic Explorer prompt.
+ChatGPT helped me draft and revise some of the prompts I gave Claude, starting in November. Each entry below says when a prompt was drafted with ChatGPT. I did not use ChatGPT to draft the Oct 5–6 Harmonic Explorer prompt.
 
-Below, each app or feature starts with my main build prompt, quoted exactly. Long prompts are collapsed, so click to expand them. After the prompt, I explain what I wanted, what I clarified or changed along the way, what Claude built, and how it was tested. Most automated checks used synthetic sounds or a simulated microphone or phone, so they don't replace listening. I say where I tested something myself.
+Below, each app or feature starts with my main build prompt, quoted exactly. Long prompts are collapsed, so click to expand them. After the prompt, I explain what I wanted, what I clarified or changed along the way, what Claude built, and how it was tested.
+
+### Help with my report and demos
+
+This is separate from the coding help above. ChatGPT helped me draft and revise parts of my LaTeX report and helped me prepare my demo scripts. Claude also helped me audit and update this disclosure against my development chats and the repository history.
+
+### How testing was done
+
+There are two kinds of testing in this file:
+
+- **Automated and simulated checks.** Claude ran unit tests, builds and browser scripts in a headless browser. These used generated sounds, a simulated microphone or phone, Chromium's fake camera, or generated body and face positions. When a section says the audio was "measured", Claude analyzed the synthesizer's output with code. Nobody listened. These checks don't replace listening or trying the apps with my own voice, camera and body.
+- **My own tests and recorded demos.** I only describe what I actually tried and reported in my chats. These are listed at the end, under "My own testing and recorded demos", along with what I still need to confirm.
 
 Every commit in the repository shows my Git identity, because the commits were made on my Mac. Claude ran most of them through Claude Code. I ran two in Terminal myself, Vowel Morph (`76b3ed7`) and Vowel filtering (`b4ca719`), because Claude Code's permission check blocked Claude from committing.
 
@@ -1683,7 +1694,7 @@ Claude added Enable and Stop Microphone, a status display, a level meter, and Fr
 
 ### How it was tested
 
-Claude's checks with a simulated microphone passed: 68 unit tests and 46 browser checks. The existing synthesizer checks also still passed. I then tested it with my real microphone before it was published.
+Claude's checks with a simulated microphone passed: 68 unit tests and 46 browser checks. The existing synthesizer checks also still passed. I then tested it with my real microphone and filmed my progress video before it was published.
 
 ## Frequency Playground: Vowel Lab (assignment 2, October 25)
 
@@ -1882,7 +1893,7 @@ Claude built Vowel Lab inside Frequency Playground:
 
 ### How it was tested
 
-Claude's checks with a simulated microphone passed: 83 unit tests and 49 Vowel Lab browser checks. I tested Vowel Lab myself and did the slider matching by ear. For example, my lower "ah" came out at about 248 Hz, and my "oo" matched best with only harmonics 1–4.
+Claude's checks with a simulated microphone passed: 83 unit tests and 49 Vowel Lab browser checks. I tested and filmed Vowel Lab myself and did the slider matching by ear. For example, my lower "ah" came out at about 248 Hz, and my "oo" matched best with only harmonics 1–4.
 
 ## Frequency Playground: automatic vowel synthesis and guided tour (assignment 3, October 25–27)
 
@@ -2980,7 +2991,13 @@ What Claude tested, all with simulated input: 175 unit tests and the build pass.
 - The displayed Hz, vowel percentages and harmonic graph matched what the synth was playing.
 - The real pose model ran on Chromium's fake camera, and Vowel Morph, Motion Score and Frequency Playground still open.
 
-Reverted: after trying the head-tilt version, I found it less intuitive, so I asked Claude to go back to the previous camera version (right elbow bend and left arm lift, commit `a4bd963`). The follow-up prompt above stays here as a record of what I tried.
+Reverted: after trying the head-tilt version, I found it less intuitive, so I asked Claude to go back to the previous camera version (right elbow bend and left arm lift, commit `a4bd963`). What I wrote:
+
+```text
+go back to the old one, this is less intuitive
+```
+
+The follow-up prompt above stays here as a record of what I tried.
 
 ### Motion Morph: teach my own sounds and poses
 
@@ -3340,6 +3357,19 @@ What I still need to check myself:
 - Whether I can control mouth opening and width separately with my real face. The fake faces cannot test that, so the "Fit the range" message reports it.
 - How the camera and microphone behave in class.
 
-### My own testing
+## My own testing and recorded demos
 
-To confirm: recording and drawing with my own voice and microphone, listening to the blends, and trying the pose map (right elbow bend and left arm lift) with my own body in front of my laptop camera. For Motion Morph, also: starting from the empty map, recording "ah" and "ee" and placing one by clicking and one by pose, checking that bending only my right elbow moves the marker sideways and lifting only my left arm moves it up (with the mirrored preview), using Clear map and placing a recording again, recording a hum and a vowel, holding a pose after the countdown from a few steps back, drawing a take while singing ah → ee → oo, playing everything with my arms, and running "Adjust to my movement" and checking that my saved poses still play the same sounds.
+Everything above labelled as Claude's checks was automated or simulated. This section lists only what I tried myself and reported in my development chats.
+
+**What I tried and reported**
+
+- **Oct 18–19, Motion Score.** I tested it on my own phone. Tilting forward sometimes changed the richness too, which led to the Oct 19 calibration fixes.
+- **Oct 25, microphone input.** I tested it with my microphone and filmed my progress video.
+- **Oct 25, Vowel Lab.** I tested it and filmed it.
+- **Oct 31, Vowel filtering.** I listened to the examples, and Aa, Ee and Oo sounded recognizable without a recording.
+- **Oct 31, Vowel Morph.** I tested it and recorded a demo of the 1D slider and the 2D vowel space.
+- **Nov 17, Part 3.** I tried the phone Tilt Sound Map and it felt too close to Motion Score, so I switched to the camera. I then tried the head-tilt camera version, found it less intuitive and went back to the arm version.
+- **Nov 23, Motion Morph with my camera.** After calibration became optional, bending my right arm a lot barely moved the dot.
+- **Nov 23, fricatives in Motion Morph.** I recorded a fricative on the map. I drew a line while recording a fricative and could not hear a vowel-to-fricative blend. After the fix, I could hear the fricative, but the middle sounded like both sounds playing at half volume.
+
+**Limits.** The automated checks don't show how the apps sound or track for me. I haven't reported my own listening or camera results for the Nov 23 blend fix or the Nov 29 work (fricative filters, pa/ka/ta and Face Morph), so this file doesn't describe them.
